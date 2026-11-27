@@ -68,31 +68,35 @@ class AIEngineTest(TestCase):
 
     @override_settings(DEFAULT_TEXT_PROVIDER="openai")
     @patch('apps.content_studio.ai.providers.openai_provider.OpenAIProvider.generate_text')
-    def test_orchestrator_json_parsing(self, mock_openai):
-        # Mock successful JSON response from default GPT-6 Luna text provider
-        mock_openai.return_value = '{"Goal": "Sales", "Tone": "Urgent"}'
+    def test_orchestrator_social_only_guardrail_and_spec_questions(self, mock_openai):
+        from apps.content_studio.ai.exceptions import AIProviderError
+
+        mock_openai.return_value = '{"content_spec": {"Goal": "Sales"}, "questions": []}'
 
         orchestrator = AIOrchestrator()
-        result = orchestrator.extract_content_spec("Make a sale post")
-
-        self.assertEqual(result.get("Goal"), "Sales")
-        self.assertEqual(result.get("Tone"), "Urgent")
+        result = orchestrator.extract_spec_and_questions("Make a sale post", {"tone": "Urgent"})
+        self.assertEqual(result["content_spec"].get("Goal"), "Sales")
         mock_openai.assert_called_once()
 
-    @patch('apps.content_studio.ai.providers.openai_provider.OpenAIProvider.generate_text')
-    def test_lifecycle_enhance_prompt(self, mock_openai):
-        mock_openai.return_value = "Tone = Fun\nGoal = Sales"
-        
+        # Non-social platforms are strictly rejected before touching OpenAI
+        for bad_platform in ("EMAIL", "BLOG", "AD_COPY", "SMS", "RCS"):
+            with self.assertRaises(AIProviderError):
+                orchestrator.build_and_generate_caption("Prompt", bad_platform, {})
+        self.assertEqual(mock_openai.call_count, 1)
+
+    def test_lifecycle_enhance_prompt_preserves_original_concept(self):
         enhanced, version = self.lifecycle_service.enhance_content_prompt(
             draft=self.draft,
             content_spec={"Goal": "Sales"},
             user_answers={"Tone": "Fun"},
-            user=self.user
+            user=self.user,
+            original_prompt="Summer iced coffee flash weekend offer",
         )
-        
+
         self.wallet.refresh_from_db()
         self.assertEqual(self.wallet.balance, 47)  # Deducted 3 credits
-        self.assertEqual(enhanced, "Goal = Sales\nTone = Fun")
+        self.assertTrue(enhanced.startswith("Original Concept = Summer iced coffee flash weekend offer\n"))
+        self.assertIn("Goal = Sales\nTone = Fun", enhanced)
         self.assertEqual(version.version_number, 2)  # Draft starts at 1, so version captured is 2
         
     @patch('apps.content_studio.ai.providers.huggingface_provider.HuggingFaceProvider.generate_image')
@@ -347,27 +351,43 @@ class GPT6LunaTextGenerationTests(APITestCase):
         OPENAI_TEXT_MODEL="gpt-6-luna",
     )
     @patch("apps.content_studio.ai.providers.openai_provider.openai.OpenAI")
-    def test_integrations_services_route_email_blog_ad_copy_to_gpt6_luna(self, mock_openai_cls):
-        from apps.integrations.gemini_service import GeminiService
-        from apps.integrations.openai_service import OpenAIService
+    def test_analyze_prompt_backend_idempotency_prevents_duplicate_openai_calls(self, mock_openai_cls):
+        import json
 
         mock_client = MagicMock()
-        mock_client.responses.create.side_effect = [
-            SimpleNamespace(status="completed", output_text="Email body generated"),
-            SimpleNamespace(status="completed", output_text="Blog article generated"),
-            SimpleNamespace(status="completed", output_text="Ad copy generated"),
-        ]
+        mock_client.responses.create.return_value = SimpleNamespace(
+            status="completed",
+            output_text=json.dumps({
+                "content_spec": {"Goal": "Launch"},
+                "questions": [
+                    {"question_text": f"Q{i}?", "type": "text", "options": []}
+                    for i in range(1, 11)
+                ],
+            }),
+        )
         mock_openai_cls.return_value = mock_client
 
-        email_text = GeminiService.generate_content("Promote spring sale", content_type="email")
-        blog_text = OpenAIService.generate_content("Write SEO post", content_type="blog")
-        ad_text = OpenAIService.generate_content("Write Google ad", content_type="ad_copy")
+        res1 = self.client.post(
+            "/api/content/content-drafts/analyze_prompt/",
+            {"prompt": "Launch eco thermostat", "idempotency_key": "idem-analyze-1"},
+            format="json",
+        )
+        self.assertEqual(res1.status_code, status.HTTP_200_OK)
+        self.wallet.refresh_from_db()
+        self.assertEqual(self.wallet.balance, 95)
+        self.assertEqual(mock_client.responses.create.call_count, 1)
 
-        self.assertEqual(email_text, "Email body generated")
-        self.assertEqual(blog_text, "Blog article generated")
-        self.assertEqual(ad_text, "Ad copy generated")
-        for call in mock_client.responses.create.call_args_list:
-            self.assertEqual(call.kwargs["model"], "gpt-6-luna")
+        # Exact replay with same idempotency_key returns cached result with ZERO OpenAI calls or extra debit
+        res2 = self.client.post(
+            "/api/content/content-drafts/analyze_prompt/",
+            {"prompt": "Launch eco thermostat", "idempotency_key": "idem-analyze-1"},
+            format="json",
+        )
+        self.assertEqual(res2.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res2.data["questions"]), 10)
+        self.wallet.refresh_from_db()
+        self.assertEqual(self.wallet.balance, 95)
+        self.assertEqual(mock_client.responses.create.call_count, 1)
 
     @override_settings(
         DEFAULT_TEXT_PROVIDER="openai",
@@ -375,7 +395,93 @@ class GPT6LunaTextGenerationTests(APITestCase):
         OPENAI_TEXT_MODEL="gpt-6-luna",
     )
     @patch("apps.content_studio.ai.providers.openai_provider.openai.OpenAI")
-    def test_automation_generate_ai_content_node_uses_gpt6_luna(self, mock_openai_cls):
+    def test_improve_caption_single_and_all_four_channels_with_idempotency(self, mock_openai_cls):
+        mock_client = MagicMock()
+        mock_client.responses.create.side_effect = [
+            SimpleNamespace(status="completed", output_text="Short punched IG caption! #Eco"),
+            SimpleNamespace(status="completed", output_text="All-channel IG caption #Eco"),
+            SimpleNamespace(status="completed", output_text="All-channel FB caption #Eco"),
+            SimpleNamespace(status="completed", output_text="All-channel LI caption #Eco"),
+            SimpleNamespace(status="completed", output_text="All-channel X caption #Eco"),
+        ]
+        mock_openai_cls.return_value = mock_client
+
+        draft = ContentDraftService.create_content_draft(
+            user=self.user,
+            original_prompt="Eco thermostat",
+            platforms=[
+                ContentPlatform.PlatformChoices.INSTAGRAM,
+                ContentPlatform.PlatformChoices.FACEBOOK,
+                ContentPlatform.PlatformChoices.LINKEDIN,
+                ContentPlatform.PlatformChoices.X,
+            ],
+        )
+        for p in draft.platforms.all():
+            p.caption_text = f"Original {p.platform} caption"
+            p.save()
+        ig = draft.platforms.get(platform="INSTAGRAM")
+
+        # 1. Single active channel improvement (5 credits, 1 OpenAI call)
+        res_single = self.client.post(
+            f"/api/content/content-drafts/{draft.id}/improve_caption/",
+            {
+                "platform_id": str(ig.id),
+                "instructions": "Make it shorter and punchier",
+                "apply_to_all": False,
+                "current_caption": "Original INSTAGRAM caption",
+                "idempotency_key": "idem-improve-ig-1",
+            },
+            format="json",
+        )
+        self.assertEqual(res_single.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(mock_client.responses.create.call_count, 1)
+        self.assertEqual(res_single.data["remaining_balance"], 95)
+        ig.refresh_from_db()
+        self.assertEqual(ig.caption_text, "Short punched IG caption! #Eco")
+        fb = draft.platforms.get(platform="FACEBOOK")
+        self.assertEqual(fb.caption_text, "Original FACEBOOK caption")
+
+        # Replay returns cached result with 0 OpenAI calls & 0 debit
+        res_replay = self.client.post(
+            f"/api/content/content-drafts/{draft.id}/improve_caption/",
+            {
+                "platform_id": str(ig.id),
+                "instructions": "Make it shorter and punchier",
+                "apply_to_all": False,
+                "current_caption": "Original INSTAGRAM caption",
+                "idempotency_key": "idem-improve-ig-1",
+            },
+            format="json",
+        )
+        self.assertEqual(res_replay.status_code, status.HTTP_200_OK)
+        self.assertEqual(mock_client.responses.create.call_count, 1)
+        self.wallet.refresh_from_db()
+        self.assertEqual(self.wallet.balance, 95)
+
+        # 2. Apply to all 4 channels (20 credits, 4 OpenAI calls)
+        res_all = self.client.post(
+            f"/api/content/content-drafts/{draft.id}/improve_caption/",
+            {
+                "platform_id": str(ig.id),
+                "instructions": "Add weekend urgency",
+                "apply_to_all": True,
+                "idempotency_key": "idem-improve-all-1",
+            },
+            format="json",
+        )
+        self.assertEqual(res_all.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(mock_client.responses.create.call_count, 5)
+        self.assertEqual(res_all.data["remaining_balance"], 75)
+        fb.refresh_from_db()
+        self.assertEqual(fb.caption_text, "All-channel FB caption #Eco")
+
+    @override_settings(
+        DEFAULT_TEXT_PROVIDER="openai",
+        OPENAI_API_KEY="test-openai-key",
+        OPENAI_TEXT_MODEL="gpt-6-luna",
+    )
+    @patch("apps.content_studio.ai.providers.openai_provider.openai.OpenAI")
+    def test_automation_generate_ai_content_node_uses_gpt6_luna_and_rejects_non_social(self, mock_openai_cls):
         from types import SimpleNamespace as _NS
         from apps.automation.nodes.actions.generate_ai_content import GenerateAIContentAction
 
@@ -388,6 +494,14 @@ class GPT6LunaTextGenerationTests(APITestCase):
 
         execution = _NS(automation=_NS(owner=self.user))
         action = GenerateAIContentAction()
+
+        # Non-social platform or content_type must fail cleanly without touching OpenAI
+        with self.assertRaises(ValueError):
+            action.execute(execution=execution, node={"id": "n0"}, config={"prompt": "X", "content_type": "EMAIL", "platform": "INSTAGRAM"})
+        with self.assertRaises(ValueError):
+            action.execute(execution=execution, node={"id": "n0"}, config={"prompt": "X", "content_type": "SOCIAL", "platform": "SMS"})
+        self.assertEqual(mock_client.responses.create.call_count, 0)
+
         result = action.execute(
             execution=execution,
             node={"id": "n1"},
@@ -398,3 +512,11 @@ class GPT6LunaTextGenerationTests(APITestCase):
         self.assertEqual(call_kwargs["model"], "gpt-6-luna")
         self.wallet.refresh_from_db()
         self.assertEqual(self.wallet.balance, 95)
+
+    def test_legacy_template_routes_and_services_removed(self):
+        import importlib
+        res = self.client.get("/api/content/templates/")
+        self.assertEqual(res.status_code, status.HTTP_404_NOT_FOUND)
+        for mod_path in ("apps.integrations.openai_service", "apps.integrations.gemini_service"):
+            with self.assertRaises(ModuleNotFoundError):
+                importlib.import_module(mod_path)

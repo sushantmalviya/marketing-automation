@@ -248,6 +248,7 @@ export function UserContentStudio({ draftId: initialDraftId }: { draftId?: strin
   const [selected, setSelected] = useState<string[]>(contentPlatforms.map(item => item.value));
   const [current, setCurrent] = useState<ContentDraftData | null>(null);
   const [enhancerOpen, setEnhancerOpen] = useState(false);
+  const [enhancerIdemKey, setEnhancerIdemKey] = useState("");
   const [draftId, setDraftId] = useState<string | null>(null);
   const [includeCaption, setIncludeCaption] = useState(true);
   const [model, setModel] = useState<AIImageModelKey>("google_nano_banana");
@@ -411,6 +412,7 @@ export function UserContentStudio({ draftId: initialDraftId }: { draftId?: strin
     {enhancerOpen && <AnimatePresence><PromptEnhancerModal
       prompt={prompt}
       draftId={draftId}
+      idempotencyKey={enhancerIdemKey}
       onClose={() => setEnhancerOpen(false)}
       onEnhanced={(enhanced) => { setPrompt(enhanced); setEnhancerOpen(false); }}
     /></AnimatePresence>}
@@ -480,7 +482,7 @@ export function UserContentStudio({ draftId: initialDraftId }: { draftId?: strin
             <span className="absolute bottom-3 right-4 text-xs text-slate-400">{prompt.length} / 2000</span>
           </div>
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-            <button type="button" className="secondary-button flex items-center gap-2 px-5 text-blue-600" disabled={!prompt.trim()} onClick={() => setEnhancerOpen(true)}><WandSparkles size={17} />Enhance Prompt</button>
+            <button type="button" className="secondary-button flex items-center gap-2 px-5 text-blue-600" disabled={!prompt.trim()} onClick={() => { setEnhancerIdemKey(generateClientIdempotencyKey()); setEnhancerOpen(true); }}><WandSparkles size={17} />Enhance Prompt</button>
             <button type="button" className="secondary-button flex items-center gap-2 px-5" disabled={!prompt} onClick={() => setPrompt("")}><Trash2 size={17} />Clear</button>
           </div>
         </section>
@@ -650,6 +652,10 @@ function ContentPreviewCustomize({ draft, generating, onChange, onBack, onGenera
   const [regenQuality, setRegenQuality] = useState<AIImageQuality>(draft.image_quality ?? "STANDARD");
   const [regenRatio, setRegenRatio] = useState<AIImageAspectRatio>(draft.image_aspect_ratio ?? "1:1");
   const regenIdemRef = useRef<string | null>(null);
+  const [improveOpen, setImproveOpen] = useState(false);
+  const [improveNotes, setImproveNotes] = useState("");
+  const [improveAllChannels, setImproveAllChannels] = useState(false);
+  const improveIdemRef = useRef<string | null>(null);
 
   const regenEstimateQuery = useQuery({
     queryKey: ["ai-content-regen-estimate", draft.id, regenModel, regenQuality, regenRatio],
@@ -773,6 +779,57 @@ function ContentPreviewCustomize({ draft, generating, onChange, onBack, onGenera
         }
       }
     });
+  const openImproveModal = () => {
+    setImproveNotes("");
+    setImproveAllChannels(false);
+    improveIdemRef.current = null;
+    setImproveOpen(true);
+  };
+
+  const improveCaption = () =>
+    run("improve", async () => {
+      if (!active || !improveNotes.trim()) return;
+      if (!improveIdemRef.current) {
+        improveIdemRef.current = generateClientIdempotencyKey();
+      }
+      try {
+        await apiClient.post(
+          `/api/content/content-drafts/${draft.id}/improve_caption/`,
+          {
+            platform_id: active.id,
+            instructions: improveNotes.trim(),
+            apply_to_all: improveAllChannels,
+            current_caption: caption,
+            idempotency_key: improveIdemRef.current,
+          },
+          { timeout: 180000 }
+        );
+        await refresh();
+        if (improveAllChannels) {
+          setEdits({});
+        } else {
+          setEdits(prev => {
+            const next = { ...prev };
+            delete next[active.id];
+            return next;
+          });
+        }
+        setImproveOpen(false);
+        setImproveNotes("");
+        void client.invalidateQueries({ queryKey: ["ai-content-estimate"] });
+        void client.invalidateQueries({ queryKey: ["sa-billing"] });
+        void client.invalidateQueries({ queryKey: ["user-content-drafts"] });
+        toast.success(
+          improveAllChannels
+            ? "Captions improved across all channels"
+            : "Caption improved successfully"
+        );
+      } finally {
+        improveIdemRef.current = null;
+        void client.invalidateQueries({ queryKey: ["sa-billing"] });
+      }
+    });
+
   const schedule = () => run("schedule", async () => { if (!scheduleAt) throw new Error("Select a future date and time."); await persist(false); await apiClient.post(`/api/content/content-drafts/${draft.id}/schedule/`, { schedules: Object.fromEntries(draft.platforms.map(item => [item.platform, new Date(scheduleAt).toISOString()])) }, { timeout: 60000 }); await refresh(); toast.success("Content scheduled") });
   const publish = () => run("publish", async () => { 
     await persist(false); 
@@ -804,7 +861,7 @@ function ContentPreviewCustomize({ draft, generating, onChange, onBack, onGenera
   });
   return <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}><button className="mb-5 flex items-center gap-2 text-sm font-semibold text-slate-700" onClick={onBack}><ChevronLeft size={17} />Back to Content Studio</button><div className="flex flex-wrap items-start justify-between gap-4"><PageHeading title="Preview & Customize" subtitle="Review and refine your content before publishing." /><div className="flex gap-3"><button className="secondary-button px-5" disabled={generating || !!busy} onClick={() => void run("save", () => persist())}><Save size={17} />{busy === "save" ? "Saving..." : "Save to Drafts"}</button></div></div>{generating && <div className="mt-5 flex items-center gap-3 rounded-2xl border border-blue-200 bg-blue-50 px-5 py-4 text-sm font-semibold text-blue-800 shadow-sm"><LoaderCircle className="animate-spin" size={20} /><div><p>Generating your prompt-based image and captions…</p><p className="mt-1 text-xs font-normal text-blue-600">The preview is open. It will update automatically when AI generation finishes.</p></div></div>}
     <div className="mt-6 grid overflow-hidden rounded-xl border border-slate-200 bg-white sm:grid-cols-4">{draft.platforms.map(platform => { const item = contentPlatforms.find(entry => entry.value === platform.platform); const Icon = item?.icon; const isFailed = platform.status === "FAILED"; return <button className={`flex items-center justify-center gap-2 border-b-2 px-4 py-4 text-sm font-bold transition ${active?.id === platform.id ? "border-blue-600 bg-blue-50/40 text-blue-700" : "border-transparent hover:bg-slate-50"} ${isFailed ? "text-red-600" : ""}`} key={platform.id} onClick={() => setActiveId(platform.id)}>{Icon ? <Icon className={isFailed ? "text-red-600" : item?.tone} size={19} /> : <b>𝕏</b>}{item?.label}{isFailed && <span title={platform.error_message || "Publish failed"}><InfoIcon size={15} className="ml-1 text-red-500" /></span>}</button> })}</div>
-    <div className="mt-6 grid gap-6 xl:grid-cols-[1.02fr_.98fr]"><section><div className="mb-1 flex flex-wrap items-center justify-between gap-2"><h2 className="flex items-center gap-2 text-lg font-black">{ActiveIcon ? <ActiveIcon className={meta?.tone} size={20} /> : <b>𝕏</b>}{isFacebook ? "Facebook Post Preview" : isInstagram ? "Instagram Feed Preview" : isLinkedIn ? "LinkedIn Post Preview" : isX ? "X (Twitter) Post Preview" : `${meta?.label} Post Preview`}</h2><button type="button" className="secondary-button flex items-center gap-1.5 px-3 py-1.5 text-xs" disabled={generating || !!busy} onClick={openImageRegenModal}><RefreshCw size={14} />{busy === "image" ? "Regenerating Image..." : "Regenerate Image"}</button></div>{(isFacebook || isLinkedIn || isX) && <p className="mb-4 text-sm text-slate-500">{isFacebook ? "This is how your post will appear in the Facebook feed." : isLinkedIn ? "This is how your post will appear on LinkedIn." : "This is how your post will appear on X."}</p>}<SocialContentPreview platform={active?.platform ?? "INSTAGRAM"} caption={caption} image={image} location={location} /></section><div className="space-y-4"><section className="sa-card p-5"><h2 className="font-black">{isFacebook || isLinkedIn || isX ? "Post Content" : "Caption"}</h2><label className="field mt-4">{isX && <span>Content</span>}{isLinkedIn && <span>Caption</span>}<textarea maxLength={contentLimit} rows={9} value={caption} onChange={event => active && setEdits(value => ({ ...value, [active.id]: event.target.value }))} /><small className="text-right">{caption.length} / {contentLimit}</small></label><div className="mt-4 flex flex-wrap justify-between gap-3"><button className="secondary-button px-4" disabled={generating || !!busy || !active} onClick={() => void regenerate(false, true, { platformId: active?.id })}><RefreshCw size={16} />{busy === "caption" ? "Regenerating..." : "Regenerate"}</button><button className="primary-button px-4" disabled={!!busy} onClick={() => void run("improve", () => persist())}><Sparkles size={16} />{isX ? "Improve Content" : "Improve Caption"}</button></div></section>
+    <div className="mt-6 grid gap-6 xl:grid-cols-[1.02fr_.98fr]"><section><div className="mb-1 flex flex-wrap items-center justify-between gap-2"><h2 className="flex items-center gap-2 text-lg font-black">{ActiveIcon ? <ActiveIcon className={meta?.tone} size={20} /> : <b>𝕏</b>}{isFacebook ? "Facebook Post Preview" : isInstagram ? "Instagram Feed Preview" : isLinkedIn ? "LinkedIn Post Preview" : isX ? "X (Twitter) Post Preview" : `${meta?.label} Post Preview`}</h2><button type="button" className="secondary-button flex items-center gap-1.5 px-3 py-1.5 text-xs" disabled={generating || !!busy} onClick={openImageRegenModal}><RefreshCw size={14} />{busy === "image" ? "Regenerating Image..." : "Regenerate Image"}</button></div>{(isFacebook || isLinkedIn || isX) && <p className="mb-4 text-sm text-slate-500">{isFacebook ? "This is how your post will appear in the Facebook feed." : isLinkedIn ? "This is how your post will appear on LinkedIn." : "This is how your post will appear on X."}</p>}<SocialContentPreview platform={active?.platform ?? "INSTAGRAM"} caption={caption} image={image} location={location} /></section><div className="space-y-4"><section className="sa-card p-5"><h2 className="font-black">{isFacebook || isLinkedIn || isX ? "Post Content" : "Caption"}</h2><label className="field mt-4">{isX && <span>Content</span>}{isLinkedIn && <span>Caption</span>}<textarea maxLength={contentLimit} rows={9} value={caption} onChange={event => active && setEdits(value => ({ ...value, [active.id]: event.target.value }))} /><small className="text-right">{caption.length} / {contentLimit}</small></label><div className="mt-4 flex flex-wrap justify-between gap-3"><button className="secondary-button px-4" disabled={generating || !!busy || !active} onClick={() => void regenerate(false, true, { platformId: active?.id })}><RefreshCw size={16} />{busy === "caption" ? "Regenerating..." : "Regenerate"}</button><button type="button" className="primary-button px-4 disabled:cursor-not-allowed disabled:opacity-50" disabled={generating || !!busy || !active || !caption.trim()} onClick={openImproveModal}><Sparkles size={16} />{isX ? "Improve Content" : "Improve Caption"}</button></div></section>
       <section className="sa-card p-5"><h2 className="font-black">Post Settings</h2>{isX ? <><label className="field mt-4"><span>Who can reply?</span><select defaultValue="Everyone"><option>Everyone</option><option>Accounts you follow</option><option>Verified accounts</option><option>Only accounts you mention</option></select></label><div className="mt-4 space-y-3 text-sm"><p className="font-semibold">Add to your post</p><label className="flex items-center gap-2"><input defaultChecked type="checkbox" />Allow replies</label><label className="flex items-center gap-2"><input defaultChecked type="checkbox" />Allow reposts</label><label className="flex items-center gap-2"><input defaultChecked type="checkbox" />Show engagement metrics</label></div></> : isLinkedIn ? <><label className="field mt-4"><span>Who can see this post?</span><select defaultValue="Anyone"><option>Anyone</option><option>Connections only</option><option>Group members</option></select></label><div className="mt-4 space-y-3 text-sm"><p className="font-semibold">Add to</p><label className="flex items-center gap-2"><input defaultChecked type="checkbox" />Notify connections</label><label className="flex items-center gap-2"><input defaultChecked type="checkbox" />Allow comments</label><label className="flex items-center gap-2"><input defaultChecked type="checkbox" />Allow reposts</label></div></> : <><div className="mt-4 flex flex-wrap gap-5 text-sm">{isFacebook ? <><label className="flex items-center gap-2"><input checked={publishAs !== "Your Page and Groups"} name="publishAs" type="radio" onChange={() => setPublishAs("Your Page")} />Your Page</label><label className="flex items-center gap-2"><input checked={publishAs === "Your Page and Groups"} name="publishAs" type="radio" onChange={() => setPublishAs("Your Page and Groups")} />Your Page and Groups</label></> : <><label className="flex items-center gap-2"><input checked={publishAs !== "Reel"} name="publishAs" type="radio" onChange={() => setPublishAs("Feed Post")} />Feed Post</label><label className="flex items-center gap-2"><input checked={publishAs === "Reel"} name="publishAs" type="radio" onChange={() => setPublishAs("Reel")} />Reel</label></>}</div><label className="field mt-4"><span>First Comment (Optional)</span><textarea maxLength={firstCommentLimit} rows={3} value={firstComment} onChange={event => active && setFirstCommentEdits(value => ({ ...value, [active.id]: event.target.value }))} /><small className="text-right">{firstComment.length} / {firstCommentLimit}</small></label>{isFacebook ? <label className="field mt-4"><span>Audience</span><select defaultValue="Public"><option>Public</option><option>Friends</option><option>Only me</option></select></label> : <label className="field mt-4"><span>Location (Optional)</span><input value={location} onChange={event => active && setLocationEdits(value => ({ ...value, [active.id]: event.target.value }))} /></label>}</>}{!isLinkedIn && <label className="field mt-4"><span>{isX ? "Schedule (Optional)" : "Schedule"}</span><input min={new Date().toISOString().slice(0, 16)} type="datetime-local" value={scheduleAt} onChange={event => setScheduleAt(event.target.value)} /></label>}</section></div></div>
     <div className="sa-card sticky bottom-3 mt-6 flex flex-wrap justify-between gap-3 p-4"><div className="flex gap-3"><button className="secondary-button px-5" onClick={() => document.querySelector<HTMLTextAreaElement>("textarea[maxlength]")?.focus()}><FileText size={16} />Edit Content</button><button className="secondary-button px-5" onClick={onGenerateNew}><Sparkles size={16} />Generate New</button></div><div className="flex gap-3"><button className="primary-button px-7" disabled={!!busy} onClick={publish}><Send size={17} />{busy === "publish" ? "Publishing..." : "Publish Now"}</button><button className="primary-button px-7" disabled={!!busy} onClick={schedule}><CalendarClock size={17} />{busy === "schedule" ? "Scheduling..." : "Schedule"}</button></div></div>
     {imageRegenOpen && (
@@ -888,6 +945,89 @@ function ContentPreviewCustomize({ draft, generating, onChange, onBack, onGenera
             >
               <RefreshCw size={15} className={busy === "image" ? "animate-spin" : ""} />
               {busy === "image" ? "Regenerating Image..." : "Regenerate Image"}
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+    {improveOpen && active && (
+      <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="improve-caption-title">
+        <div className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
+          <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
+            <div>
+              <h3 id="improve-caption-title" className="text-lg font-black text-slate-900">
+                Improve {isX ? "Content" : "Caption"} ({meta?.label})
+              </h3>
+              <p className="text-xs text-slate-500">
+                Describe what changes you want AI to make to your existing caption.
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="Close"
+              className="icon-button"
+              disabled={busy === "improve"}
+              onClick={() => setImproveOpen(false)}
+            >
+              <X size={18} />
+            </button>
+          </div>
+
+          <label className="block space-y-2">
+            <span className="block text-sm font-bold text-slate-800">
+              What changes would you like to make? <b className="text-red-500">*</b>
+            </span>
+            <textarea
+              rows={4}
+              maxLength={2000}
+              value={improveNotes}
+              onChange={(e) => setImproveNotes(e.target.value)}
+              placeholder="e.g., Make it punchier, highlight our limited-time offer, and add a clearer CTA..."
+              className="w-full resize-y rounded-xl border border-slate-200 bg-white p-3.5 text-sm outline-none transition focus:border-blue-400 focus:ring-4 focus:ring-blue-100"
+            />
+          </label>
+
+          {draft.platforms.length > 1 && (
+            <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                checked={improveAllChannels}
+                onChange={(e) => setImproveAllChannels(e.target.checked)}
+              />
+              <span>
+                <strong className="block font-semibold text-slate-900">
+                  Apply these changes to all {draft.platforms.length} channel captions
+                </strong>
+                <span className="text-xs text-slate-500">
+                  Updates {draft.platforms.map((p) => pretty(p.platform)).join(", ")} using each platform&apos;s format rules.
+                </span>
+              </span>
+            </label>
+          )}
+
+          <div className="rounded-xl border border-blue-100 bg-blue-50/70 px-4 py-2.5 text-xs font-semibold text-blue-800">
+            Estimated cost: {(improveAllChannels ? draft.platforms.length : 1) * 5} credits (
+            {improveAllChannels ? `${draft.platforms.length} channels × 5 cr` : "active channel only"})
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              className="secondary-button px-5"
+              disabled={busy === "improve"}
+              onClick={() => setImproveOpen(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="primary-button px-6 disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={!improveNotes.trim() || busy === "improve"}
+              onClick={() => void improveCaption()}
+            >
+              <Sparkles size={15} />
+              {busy === "improve" ? "Improving..." : `Apply & Improve`}
             </button>
           </div>
         </div>

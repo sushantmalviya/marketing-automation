@@ -77,8 +77,8 @@ class AssetLibraryView(APIView):
 
 
 from rest_framework import generics
-from .models import BrandVoice, ContentTemplate
-from .serializers import BrandVoiceSerializer, ContentTemplateSerializer
+from .models import BrandVoice
+from .serializers import BrandVoiceSerializer
 
 def _get_or_create_brand_voice_for_user(user):
     organization = getattr(user, "organization", None)
@@ -106,25 +106,6 @@ class BrandVoiceAPIView(APIView):
             serializer.save()
             return Response(serializer.data)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-
-class ContentTemplateListCreateAPIView(generics.ListCreateAPIView):
-    permission_classes = [IsAuthenticated]
-    serializer_class = ContentTemplateSerializer
-
-    def get_queryset(self):
-        return ContentTemplate.objects.all()
-
-    def perform_create(self, serializer):
-        serializer.save()
-
-class ContentTemplateDetailAPIView(generics.RetrieveUpdateDestroyAPIView):
-    permission_classes = [IsAuthenticated]
-    serializer_class = ContentTemplateSerializer
-
-    def get_queryset(self):
-        return ContentTemplate.objects.all()
-
-
 
 # --- New Content Workflow Views ---
 from rest_framework import viewsets
@@ -178,7 +159,12 @@ class ContentDraftViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['post'])
     def analyze_prompt(self, request):
         from apps.billing.services import InsufficientCreditsError
-        from .ai.exceptions import AIProviderError, AIRateLimitError, AITimeoutError
+        from .ai.exceptions import (
+            AIProviderError,
+            AIRateLimitError,
+            AITimeoutError,
+            DuplicateTextRequestError,
+        )
         from .serializers import AnalyzePromptSerializer
         from .ai.services import AILifecycleService
 
@@ -186,11 +172,18 @@ class ContentDraftViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
 
         prompt = serializer.validated_data['prompt']
+        idempotency_key = (serializer.validated_data.get('idempotency_key') or '').strip()
         lifecycle = AILifecycleService()
 
         try:
-            result = lifecycle.process_content_spec_and_questions(prompt, user=request.user)
+            result = lifecycle.process_content_spec_and_questions(
+                prompt,
+                user=request.user,
+                idempotency_key=idempotency_key or None,
+            )
             return Response(result, status=status.HTTP_200_OK)
+        except DuplicateTextRequestError as e:
+            return Response({"error": str(e)}, status=status.HTTP_409_CONFLICT)
         except InsufficientCreditsError as e:
             return Response(
                 {"error": str(e), "code": "insufficient_credits"},
@@ -209,17 +202,24 @@ class ContentDraftViewSet(viewsets.ModelViewSet):
     def enhance_prompt(self, request, pk=None):
         from .serializers import EnhancePromptSerializer
         from .ai.services import AILifecycleService
-        
+
         draft = self.get_object()
         serializer = EnhancePromptSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        
+
         content_spec = serializer.validated_data['content_spec']
         user_answers = serializer.validated_data['user_answers']
-        
+        original_prompt = serializer.validated_data.get('original_prompt', '')
+
         lifecycle = AILifecycleService()
         try:
-            enhanced_prompt, version = lifecycle.enhance_content_prompt(draft, content_spec, user_answers, request.user)
+            enhanced_prompt, version = lifecycle.enhance_content_prompt(
+                draft,
+                content_spec,
+                user_answers,
+                request.user,
+                original_prompt=original_prompt,
+            )
             return Response({
                 "enhanced_prompt": enhanced_prompt,
                 "version_id": version.id
@@ -335,16 +335,18 @@ class ContentDraftViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def regenerate(self, request, pk=None):
-        """Regeneration to capture version snapshot and call AI"""
+        """Regeneration to capture version snapshot and call AI (idempotent via idempotency_key)"""
         from apps.billing.services import BillingService, InsufficientCreditsError
         from apps.content_studio.ai.exceptions import (
             AIProviderError,
             AIRateLimitError,
             AITimeoutError,
             DuplicateImageRequestError,
+            DuplicateTextRequestError,
             UnsupportedImageOptionError,
         )
         from apps.content_studio.ai.image_generation_service import ImageGenerationService
+        from apps.content_studio.ai.services import AILifecycleService
         from apps.content_studio.models import ImageGenerationJob
 
         draft = self.get_object()
@@ -385,8 +387,20 @@ class ContentDraftViewSet(viewsets.ModelViewSet):
             if existing_job and existing_job.status == ImageGenerationJob.Status.COMPLETED:
                 is_replayed_image = True
 
+        lifecycle = AILifecycleService()
+        caption_job = None
+        caption_cached = None
+
         try:
-            platform_count = len(target_platforms) if generate_captions else 0
+            if generate_captions and target_platforms and idempotency_key:
+                caption_job, caption_cached = lifecycle._acquire_text_job(
+                    request.user, "regenerate_captions", f"{idempotency_key}:{platform_id or 'all'}", draft=draft
+                )
+
+            if caption_cached is not None and (not will_generate_image or is_replayed_image):
+                return Response(caption_cached, status=status.HTTP_200_OK)
+
+            platform_count = len(target_platforms) if (generate_captions and caption_cached is None) else 0
             if (will_generate_image and not is_replayed_image) or platform_count > 0:
                 estimate = ImageGenerationService.estimate_for_user(
                     user=request.user,
@@ -402,9 +416,6 @@ class ContentDraftViewSet(viewsets.ModelViewSet):
                         f"required: {estimate['credits']}."
                     )
 
-            from apps.content_studio.ai.services import AILifecycleService
-            lifecycle = AILifecycleService()
-
             if will_generate_image:
                 lifecycle.generate_shared_image_for_draft(
                     draft,
@@ -419,11 +430,20 @@ class ContentDraftViewSet(viewsets.ModelViewSet):
             else:
                 version = None
 
-            if generate_captions and target_platforms:
+            if generate_captions and target_platforms and caption_cached is None:
                 generated_texts = []
                 for platform in target_platforms:
+                    billing_idem = (
+                        f"txt:{request.user.id}:regen:{idempotency_key}:{platform.id}"
+                        if idempotency_key
+                        else None
+                    )
                     updated_platform = lifecycle.generate_caption_for_platform(
-                        platform, request.user, reason, create_version=False
+                        platform,
+                        request.user,
+                        reason,
+                        create_version=False,
+                        billing_idempotency_key=billing_idem,
                     )
                     if updated_platform.caption_text:
                         generated_texts.append(updated_platform.caption_text)
@@ -445,13 +465,16 @@ class ContentDraftViewSet(viewsets.ModelViewSet):
             if version is None:
                 version = ContentDraftService.create_content_version(draft, request.user, reason)
 
-            return Response({
+            response_payload = {
                 "message": "Content generated successfully.",
-                "version_id": version.id,
+                "version_id": str(version.id),
                 "version_number": version.version_number,
                 "remaining_balance": BillingService.get_balance(organization=organization),
-            }, status=status.HTTP_201_CREATED)
+            }
+            lifecycle._complete_text_job(caption_job, response_payload)
+            return Response(response_payload, status=status.HTTP_201_CREATED)
         except InsufficientCreditsError as e:
+            lifecycle._fail_text_job(caption_job, e)
             return Response(
                 {
                     "error": str(e),
@@ -461,10 +484,12 @@ class ContentDraftViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_402_PAYMENT_REQUIRED,
             )
         except UnsupportedImageOptionError as e:
+            lifecycle._fail_text_job(caption_job, e)
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-        except DuplicateImageRequestError as e:
+        except (DuplicateImageRequestError, DuplicateTextRequestError) as e:
             return Response({"error": str(e)}, status=status.HTTP_409_CONFLICT)
         except AIRateLimitError as e:
+            lifecycle._fail_text_job(caption_job, e)
             return Response(
                 {
                     "error": str(e),
@@ -478,6 +503,7 @@ class ContentDraftViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
         except AITimeoutError as e:
+            lifecycle._fail_text_job(caption_job, e)
             return Response(
                 {
                     "error": str(e),
@@ -491,6 +517,7 @@ class ContentDraftViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_504_GATEWAY_TIMEOUT,
             )
         except AIProviderError as e:
+            lifecycle._fail_text_job(caption_job, e)
             return Response(
                 {
                     "error": str(e),
@@ -504,6 +531,7 @@ class ContentDraftViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_502_BAD_GATEWAY,
             )
         except Exception as e:
+            lifecycle._fail_text_job(caption_job, e)
             return Response(
                 {
                     "error": str(e),
@@ -515,6 +543,77 @@ class ContentDraftViewSet(viewsets.ModelViewSet):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+    @action(detail=True, methods=['post'])
+    def improve_caption(self, request, pk=None):
+        """Revises existing caption(s) using AI based on explicit user change instructions."""
+        from apps.billing.services import BillingService, InsufficientCreditsError
+        from apps.content_studio.ai.exceptions import (
+            AIProviderError,
+            AIRateLimitError,
+            AITimeoutError,
+            DuplicateTextRequestError,
+        )
+        from apps.content_studio.ai.services import AILifecycleService
+        from .serializers import ImproveCaptionSerializer
+
+        draft = self.get_object()
+        serializer = ImproveCaptionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        data = serializer.validated_data
+        platform_id = str(data['platform_id'])
+        instructions = data['instructions']
+        apply_to_all = bool(data.get('apply_to_all', False))
+        current_caption = data.get('current_caption', '')
+        idempotency_key = (data.get('idempotency_key') or '').strip()
+
+        active_platform = draft.platforms.filter(id=platform_id).first()
+        if not active_platform:
+            return Response(
+                {"error": "Selected platform not found on this draft."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if apply_to_all:
+            others = list(draft.platforms.exclude(id=active_platform.id))
+            target_platforms = [active_platform, *others]
+        else:
+            target_platforms = [active_platform]
+
+        organization = getattr(request.user, "organization", None)
+        lifecycle = AILifecycleService()
+
+        try:
+            result = lifecycle.improve_captions_for_draft(
+                draft=draft,
+                target_platforms=target_platforms,
+                instructions=instructions,
+                user=request.user,
+                current_caption=current_caption,
+                idempotency_key=idempotency_key or None,
+            )
+            http_status = status.HTTP_200_OK if result.get("deduplicated") else status.HTTP_201_CREATED
+            return Response(result, status=http_status)
+        except DuplicateTextRequestError as e:
+            return Response({"error": str(e)}, status=status.HTTP_409_CONFLICT)
+        except InsufficientCreditsError as e:
+            return Response(
+                {
+                    "error": str(e),
+                    "code": "insufficient_credits",
+                    "remaining_balance": BillingService.get_balance(organization=organization),
+                },
+                status=status.HTTP_402_PAYMENT_REQUIRED,
+            )
+        except AIRateLimitError as e:
+            return Response({"error": str(e)}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+        except AITimeoutError as e:
+            return Response({"error": str(e)}, status=status.HTTP_504_GATEWAY_TIMEOUT)
+        except AIProviderError as e:
+            return Response({"error": str(e)}, status=status.HTTP_502_BAD_GATEWAY)
+        except Exception as e:
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
     @action(detail=True, methods=['post'])
     def publish(self, request, pk=None):
