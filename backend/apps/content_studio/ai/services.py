@@ -221,7 +221,7 @@ class AILifecycleService:
         image_refs = list(ImageReference.objects.filter(platform__in=platforms, asset=result["asset"]))
         return result["image_url"], image_refs
 
-    def generate_caption_for_platform(self, platform_record, user, reason="Caption Generation"):
+    def generate_caption_for_platform(self, platform_record, user, reason="Caption Generation", create_version=True):
         """
         Generates a caption for a specific platform and persists it on ContentPlatform.
         """
@@ -250,6 +250,9 @@ class AILifecycleService:
             platform_record.is_manually_edited = False
             platform_record.save(update_fields=["caption_text", "is_manually_edited", "updated_at"])
 
-            ContentDraftService.create_content_version(draft, user, reason=reason)
+            if create_version:
+                ContentDraftService.create_content_version(
+                    draft, user, reason=reason, text_content=caption_text
+                )
 
             return platform_record

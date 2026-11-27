@@ -353,6 +353,7 @@ class ContentDraftViewSet(viewsets.ModelViewSet):
         # Granular regeneration flags
         generate_images = bool(request.data.get('generate_images', True))
         generate_captions = bool(request.data.get('generate_captions', True))
+        platform_id = str(request.data.get('platform_id') or '').strip()
         model = request.data.get('model') or draft.image_model or 'google_nano_banana'
         quality = request.data.get('quality') or draft.image_quality or 'STANDARD'
         aspect_ratio = request.data.get('aspect_ratio') or draft.image_aspect_ratio or '1:1'
@@ -361,6 +362,18 @@ class ContentDraftViewSet(viewsets.ModelViewSet):
         organization = getattr(request.user, "organization", None)
         has_platforms = draft.platforms.exists()
         will_generate_image = generate_images and has_platforms
+
+        target_platforms = []
+        if generate_captions:
+            if platform_id:
+                target_platforms = list(draft.platforms.filter(id=platform_id))
+                if not target_platforms:
+                    return Response(
+                        {"error": "Selected platform not found on this draft."},
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
+            else:
+                target_platforms = list(draft.platforms.all())
 
         # Check idempotent completed image replay before creating a new version or checking balance
         is_replayed_image = False
@@ -373,7 +386,7 @@ class ContentDraftViewSet(viewsets.ModelViewSet):
                 is_replayed_image = True
 
         try:
-            platform_count = draft.platforms.count() if generate_captions else 0
+            platform_count = len(target_platforms) if generate_captions else 0
             if (will_generate_image and not is_replayed_image) or platform_count > 0:
                 estimate = ImageGenerationService.estimate_for_user(
                     user=request.user,
@@ -406,11 +419,28 @@ class ContentDraftViewSet(viewsets.ModelViewSet):
             else:
                 version = None
 
-            if generate_captions:
-                for platform in draft.platforms.all():
-                    lifecycle.generate_caption_for_platform(platform, request.user, reason)
-                if version is None:
-                    version = draft.versions.order_by("-version_number").first()
+            if generate_captions and target_platforms:
+                generated_texts = []
+                for platform in target_platforms:
+                    updated_platform = lifecycle.generate_caption_for_platform(
+                        platform, request.user, reason, create_version=False
+                    )
+                    if updated_platform.caption_text:
+                        generated_texts.append(updated_platform.caption_text)
+
+                summary_text = generated_texts[0] if generated_texts else None
+                if version is not None:
+                    if summary_text:
+                        version.text_content = summary_text
+                        version.save(update_fields=["text_content", "updated_at"])
+                else:
+                    version = ContentDraftService.create_content_version(
+                        draft, request.user, reason, text_content=summary_text
+                    )
+                    first_img = target_platforms[0].images.select_related("asset").first()
+                    if first_img and first_img.asset and first_img.asset.file_url:
+                        version.image_url = first_img.asset.file_url
+                        version.save(update_fields=["image_url", "updated_at"])
 
             if version is None:
                 version = ContentDraftService.create_content_version(draft, request.user, reason)

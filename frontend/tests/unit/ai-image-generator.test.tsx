@@ -140,7 +140,9 @@ describe("Merged AI Content Generator (UserContentStudio)", () => {
                 approval_status: "NONE",
                 scheduled_datetime: null,
                 published_datetime: null,
-                caption: { caption_text: "Fresh coffee!", hashtags: "", cta: "" },
+                caption_text: "Fresh coffee!",
+                hashtags: "",
+                cta: "",
                 images: [{ asset_url: currentImageUrl, asset_name: "Generated" }],
               },
             ],
@@ -184,7 +186,9 @@ describe("Merged AI Content Generator (UserContentStudio)", () => {
                 approval_status: "NONE",
                 scheduled_datetime: null,
                 published_datetime: null,
-                caption: { caption_text: "Fresh coffee!", hashtags: "", cta: "" },
+                caption_text: "Fresh coffee!",
+                hashtags: "",
+                cta: "",
                 images: [{ asset_url: currentImageUrl, asset_name: "Generated" }],
               },
             ],
@@ -308,5 +312,101 @@ describe("Merged AI Content Generator (UserContentStudio)", () => {
       expect(screen.getByText(/Insufficient AI credits/i)).toBeVisible();
     });
     expect(screen.getByRole("button", { name: /Generate Content/i })).toBeDisabled();
+  });
+
+  it("displays flat caption_text, scopes caption Regenerate to active platform, and persists multi-tab edits", async () => {
+    const patchSpy = vi.spyOn(apiClient, "patch").mockResolvedValue({ data: {} } as AxiosResponse);
+    const postSpy = vi.spyOn(apiClient, "post").mockImplementation(async (url) => {
+      if (url === "/api/content/content-drafts/draft-2/regenerate/") {
+        return { data: { version_id: "ver-2", version_number: 2 } } as AxiosResponse;
+      }
+      return { data: {} } as AxiosResponse;
+    });
+
+    vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
+      if (url === "/api/content/content-drafts/draft-2/") {
+        return {
+          data: {
+            id: "draft-2",
+            original_prompt: "Launch ITSoftlab franchise",
+            enhanced_prompt: "Launch ITSoftlab franchise",
+            image_model: "google_nano_banana",
+            image_quality: "STANDARD",
+            image_aspect_ratio: "1:1",
+            workflow_state: "DRAFT",
+            platforms: [
+              {
+                id: "plat-ig",
+                platform: "INSTAGRAM",
+                status: "PENDING",
+                approval_status: "NONE",
+                scheduled_datetime: null,
+                published_datetime: null,
+                caption_text: "Generated IG caption from gpt-6-luna!",
+                hashtags: "",
+                cta: "",
+                images: [{ asset_url: "https://cdn.example.com/img.png", asset_name: "Img" }],
+              },
+              {
+                id: "plat-li",
+                platform: "LINKEDIN",
+                status: "PENDING",
+                approval_status: "NONE",
+                scheduled_datetime: null,
+                published_datetime: null,
+                caption_text: "Generated LinkedIn caption from gpt-6-luna!",
+                hashtags: "",
+                cta: "",
+                images: [{ asset_url: "https://cdn.example.com/img.png", asset_name: "Img" }],
+              },
+            ],
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        } as AxiosResponse;
+      }
+      return { data: { results: [] } } as AxiosResponse;
+    });
+
+    renderWithQuery(<UserContentStudio draftId="draft-2" />);
+
+    const captionTextarea = await screen.findByDisplayValue("Generated IG caption from gpt-6-luna!");
+    await waitFor(() => {
+      expect(captionTextarea).toBeVisible();
+    });
+
+    // Edit IG caption, switch to LinkedIn tab, edit LinkedIn caption, then click Save to Drafts
+    fireEvent.change(captionTextarea, { target: { value: "Edited IG caption" } });
+    fireEvent.click(screen.getByRole("button", { name: /^LinkedIn$/i }));
+
+    const liTextarea = await screen.findByDisplayValue("Generated LinkedIn caption from gpt-6-luna!");
+    fireEvent.change(liTextarea, { target: { value: "Edited LinkedIn caption" } });
+
+    // Save to Drafts persists ALL edited tabs (both IG and LinkedIn) without wiping captions
+    fireEvent.click(screen.getByRole("button", { name: /Save to Drafts/i }));
+    await waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledWith(
+        "/api/content/content-drafts/draft-2/platforms/plat-ig/",
+        expect.objectContaining({ caption_text: "Edited IG caption" }),
+        expect.anything(),
+      );
+      expect(patchSpy).toHaveBeenCalledWith(
+        "/api/content/content-drafts/draft-2/platforms/plat-li/",
+        expect.objectContaining({ caption_text: "Edited LinkedIn caption" }),
+        expect.anything(),
+      );
+    });
+
+    // Regenerate on LinkedIn tab must send platform_id: "plat-li" only
+    const regenBtns = screen.getAllByRole("button", { name: /^Regenerate$/i });
+    fireEvent.click(regenBtns[0]);
+    await waitFor(() => {
+      const regenCall = postSpy.mock.calls.find(([url]) => url === "/api/content/content-drafts/draft-2/regenerate/");
+      expect(regenCall?.[1]).toMatchObject({
+        generate_images: false,
+        generate_captions: true,
+        platform_id: "plat-li",
+      });
+    });
   });
 });

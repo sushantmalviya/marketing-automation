@@ -432,3 +432,38 @@ class AIImageGenerationAPITests(APITestCase):
             self.wallet.refresh_from_db()
             self.assertEqual(self.wallet.balance, 12)
 
+            # 5. Single-platform caption regeneration with platform_id only debits 1 platform (5 cr)
+            self.wallet.balance = 50
+            self.wallet.save()
+            ig_plat = draft.platforms.get(platform="INSTAGRAM")
+            li_plat = draft.platforms.get(platform="LINKEDIN")
+            with patch(
+                "apps.content_studio.ai.orchestrator.AIOrchestrator.build_and_generate_caption",
+                return_value="Updated IG only caption!",
+            ) as mock_cap:
+                single_res = self.client.post(
+                    f"/api/content/content-drafts/{draft_id}/regenerate/",
+                    {
+                        "reason": "Improve caption",
+                        "generate_images": False,
+                        "generate_captions": True,
+                        "platform_id": str(ig_plat.id),
+                    },
+                    format="json",
+                )
+            self.assertEqual(single_res.status_code, status.HTTP_201_CREATED)
+            self.assertEqual(mock_cap.call_count, 1)
+            self.assertEqual(single_res.data["remaining_balance"], 45)
+            ig_plat.refresh_from_db()
+            li_plat.refresh_from_db()
+            self.assertEqual(ig_plat.caption_text, "Updated IG only caption!")
+            self.assertEqual(li_plat.caption_text, "Cold brew caption!")
+
+            # Draft serializer exposes flat caption_text and version text_content
+            detail_res = self.client.get(f"/api/content/content-drafts/{draft_id}/")
+            self.assertEqual(detail_res.status_code, status.HTTP_200_OK)
+            plat_map = {p["platform"]: p for p in detail_res.data["platforms"]}
+            self.assertEqual(plat_map["INSTAGRAM"]["caption_text"], "Updated IG only caption!")
+            self.assertEqual(detail_res.data["versions"][0]["text_content"], "Updated IG only caption!")
+
+
