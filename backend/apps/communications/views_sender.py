@@ -24,6 +24,7 @@ from apps.communications.serializers_sender import (
     DomainAuthenticationSerializer,
     WhatsAppEmbeddedSignupSerializer,
     ConnectSMSSerializer,
+    ConnectRCSSerializer,
     SenderIdentitySerializer,
 )
 from apps.communications.services.aws_ses import AWSSESService
@@ -565,6 +566,120 @@ class ConnectSMSView(APIView):
             extra_filter={"provider__in": ["TWILIO_SMS", "CUSTOM_SMS"]},
         )
         return Response(SenderIdentitySerializer(identity).data, status=status.HTTP_201_CREATED)
+
+
+class ConnectRCSView(APIView):
+    """
+    Connect customer-owned Fast2SMS RCS account with API key and Bot ID.
+    Validates API key via Fast2SMS wallet check, registers webhook, and stores encrypted credentials.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from apps.communications.providers.rcs import Fast2SMSRCSProvider
+        from apps.integrations.utils.crypto import encrypt_token
+
+        serializer = ConnectRCSSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        api_key = data["api_key"].strip()
+        bot_id = data["bot_id"].strip()
+        display_name = data.get("display_name", "").strip() or f"Fast2SMS RCS ({bot_id})"
+
+        # 1. Validate API Key against Fast2SMS Wallet endpoint
+        val_result = Fast2SMSRCSProvider.validate_api_key(api_key)
+        if not val_result.get("valid"):
+            return Response(
+                {"detail": val_result.get("error", "Invalid Fast2SMS API Key or unauthorized.")},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # 2. Register Webhook on Fast2SMS programmatically
+        provider = Fast2SMSRCSProvider(api_key=api_key, bot_id=bot_id)
+        webhook_url = request.build_absolute_uri("/api/communications/webhooks/fast2sms-rcs/")
+        # Ensure https scheme for public webhook
+        if webhook_url.startswith("http://") and not request.is_secure() and "localhost" not in webhook_url and "127.0.0.1" not in webhook_url:
+            webhook_url = "https://" + webhook_url[7:]
+
+        webhook_reg = provider.register_webhook(webhook_url=webhook_url)
+
+        # 3. Store encrypted credentials scoped by Organization
+        credentials = {
+            "api_key": encrypt_token(api_key),
+            "bot_id": bot_id,
+            "wallet": val_result.get("wallet", "0.00"),
+            "sms_count": val_result.get("sms_count", 0),
+            "webhook_id": webhook_reg.get("webhook_id", ""),
+            "webhook_url": webhook_url,
+        }
+
+        org, ident_scope = _org_scope_filter(request.user, user_field="user")
+
+        # Enforce single active Fast2SMS RCS connection per organization
+        SenderIdentity.objects.filter(
+            provider="FAST2SMS_RCS", **ident_scope
+        ).exclude(bot_id=bot_id).delete()
+
+        identity, _ = _upsert_scoped(
+            SenderIdentity,
+            ident_scope,
+            {"bot_id": bot_id, "provider": "FAST2SMS_RCS"},
+            {
+                "organization": org,
+                "user": request.user,
+                "email": bot_id,
+                "display_name": display_name,
+                "connection_type": "API_KEY",
+                "status": "CONNECTED",
+                "encrypted_credentials": credentials,
+                "last_verified_at": timezone.now(),
+            },
+            extra_filter={"provider": "FAST2SMS_RCS"},
+        )
+
+        return Response(SenderIdentitySerializer(identity).data, status=status.HTTP_201_CREATED)
+
+
+class TestRCSConnectionView(APIView):
+    """
+    Sends a test RCS message to a phone number to verify live delivery.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from apps.communications.services.rcs import send_rcs
+
+        to_number = request.data.get("phone_number", "").strip()
+        if not to_number:
+            return Response(
+                {"detail": "A recipient phone number is required for the test message."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        test_msg = request.data.get("message") or "This is a test RCS message from your Auto Market account."
+
+        try:
+            result = send_rcs(
+                to=to_number,
+                message=test_msg,
+                template_data={"rcs_type": "plain"},
+                organization=request.user.organization if hasattr(request.user, "organization") else None,
+            )
+            return Response(
+                {
+                    "success": True,
+                    "message": "Test RCS message dispatched successfully.",
+                    "request_id": result.get("request_id"),
+                },
+                status=status.HTTP_200_OK,
+            )
+        except Exception as exc:
+            return Response(
+                {"detail": f"Failed to dispatch test RCS: {str(exc)}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
 
 
 def os_env(key, default=""):

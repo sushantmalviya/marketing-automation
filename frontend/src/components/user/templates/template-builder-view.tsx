@@ -109,7 +109,7 @@ export function TemplateBuilderView({
   ).toUpperCase();
   const isEmail = activeChannelName.includes("EMAIL");
   const isWhatsApp = activeChannelName.includes("WHATSAPP");
-  const isSMS = activeChannelName.includes("SMS");
+  const isSMS = activeChannelName.includes("SMS") || activeChannelName.includes("RCS");
 
   // WhatsApp structured template state
   const [whatsappData, setWhatsappData] = useState<WhatsAppTemplateData>(() => {
@@ -127,7 +127,7 @@ export function TemplateBuilderView({
     return { ...DEFAULT_WHATSAPP_TEMPLATE, name: initialData?.name || "" };
   });
 
-  // SMS structured template state
+  // SMS / RCS structured template state
   const [smsData, setSmsData] = useState<SmsTemplateData>(() => {
     if (initialData) {
       const chName = (
@@ -135,7 +135,7 @@ export function TemplateBuilderView({
         channels.find((c) => String(c.id) === String(initialData.channel))?.name ||
         ""
       ).toUpperCase();
-      if (chName.includes("SMS")) {
+      if (chName.includes("SMS") || chName.includes("RCS")) {
         return parseSmsTemplate(initialData.subject, initialData.body, initialData.name);
       }
     }

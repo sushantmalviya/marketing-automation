@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   BarChart2, Check, ChevronDown, ChevronLeft, ChevronRight,
-  Eye, Mail, Megaphone, MessageCircle, Mic, Paperclip, Phone,
+  Eye, Mail, Megaphone, MessageCircle, MessageSquare, Mic, Paperclip, Phone,
   Search, Send, Smile, Users, X,
 } from "lucide-react";
 import { useState } from "react";
@@ -93,6 +93,7 @@ const statusStyle: Record<string, string> = {
 function ChannelIcon({ name }: { name: string }) {
   const n = name.toUpperCase();
   if (n.includes("WHATS")) return <span title={name} className="grid h-7 w-7 place-items-center rounded-full bg-emerald-50 text-emerald-600"><MessageCircle size={14} /></span>;
+  if (n.includes("RCS")) return <span title={name} className="grid h-7 w-7 place-items-center rounded-full bg-purple-50 text-purple-600"><MessageSquare size={14} /></span>;
   if (n.includes("SMS")) return <span title={name} className="grid h-7 w-7 place-items-center rounded-full bg-amber-50 text-amber-600"><MessageCircle size={14} /></span>;
   return <span title={name} className="grid h-7 w-7 place-items-center rounded-full bg-blue-50 text-blue-600"><Mail size={14} /></span>;
 }

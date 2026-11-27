@@ -617,3 +617,145 @@ class SESWebhookView(APIView):
 
         return Response({"status": "ok"}, status=status.HTTP_200_OK)
 
+
+class Fast2SMSRCSWebhookView(APIView):
+    """
+    Public webhook receiver for Fast2SMS RCS delivery status updates and inbound customer replies.
+    """
+    permission_classes = []
+    authentication_classes = []
+
+    def post(self, request):
+        payload = request.data
+        if not payload:
+            return Response({"return": False, "message": "Empty payload"}, status=status.HTTP_400_BAD_REQUEST)
+
+        events = payload if isinstance(payload, list) else [payload]
+        logger.info(f"Received Fast2SMS RCS Webhook batch with {len(events)} event(s)")
+
+        status_weights = {
+            "PENDING": 0,
+            "SENT": 10,
+            "DELIVERED": 20,
+            "READ": 30,
+            "FAILED": 40,
+        }
+
+        for ev in events:
+            if not isinstance(ev, dict):
+                continue
+
+            status_raw = str(ev.get("status") or "").lower().strip()
+            request_id = str(ev.get("request_id") or "").strip()
+            mobile = str(ev.get("mobile") or "").strip()
+            udf1 = str(ev.get("udf1") or "").strip()
+            bot_id = str(ev.get("bot_id") or "").strip()
+            status_desc = ev.get("status_description") or ev.get("error_message") or ""
+            reply_text = ev.get("message") or ev.get("text") or ""
+            timestamp = ev.get("ts") or ev.get("timestamp")
+
+            # A. Inbound Customer Reply (2-Way Chat)
+            if status_raw == "received":
+                logger.info(f"Fast2SMS RCS inbound reply from {mobile} on bot {bot_id}: '{reply_text}'")
+                matching_identity = None
+                if bot_id:
+                    matching_identity = SenderIdentity.objects.filter(
+                        bot_id=bot_id,
+                        provider="FAST2SMS_RCS"
+                    ).first()
+
+                org = matching_identity.organization if matching_identity else None
+                user = matching_identity.user if matching_identity else None
+
+                CommunicationEvent.objects.create(
+                    channel="RCS",
+                    event_name="RCS_REPLIED",
+                    recipient=mobile,
+                    status="RECEIVED",
+                    provider_message_id=request_id,
+                    metadata={
+                        "bot_id": bot_id,
+                        "text": reply_text,
+                        "status_description": status_desc,
+                        "timestamp": timestamp,
+                        "organization_id": str(org.id) if org else None,
+                        "user_id": str(user.id) if user else None,
+                    },
+                )
+                continue
+
+            # B. Outbound Delivery Lifecycle Status Updates
+            status_map = {
+                "sent": "SENT",
+                "delivered": "DELIVERED",
+                "read": "READ",
+                "failed": "FAILED",
+            }
+            new_status = status_map.get(status_raw)
+            if not new_status:
+                logger.debug(f"Unhandled Fast2SMS status '{status_raw}' for request_id '{request_id}'")
+                continue
+
+            # 1. Correlate with CampaignDelivery via udf1 (delivery_id) or request_id
+            from apps.campaigns.models import CampaignDelivery
+            delivery = None
+            if udf1:
+                try:
+                    delivery = CampaignDelivery.objects.filter(id=udf1).first()
+                except Exception:
+                    pass
+
+            if not delivery and request_id:
+                delivery = CampaignDelivery.objects.filter(provider_message_id=request_id).first()
+
+            if delivery:
+                current_weight = status_weights.get(delivery.status, 0)
+                new_weight = status_weights.get(new_status, 0)
+
+                # Only advance forward, or record failure
+                if new_weight >= current_weight or new_status == "FAILED":
+                    delivery.status = new_status
+                    if new_status == "FAILED" and status_desc:
+                        delivery.error_message = status_desc
+                    if not delivery.provider_message_id and request_id:
+                        delivery.provider_message_id = request_id
+                    delivery.save(update_fields=["status", "error_message", "provider_message_id"])
+                    logger.info(f"Updated CampaignDelivery {delivery.id} to status {new_status}")
+
+            # 2. Update or Create CommunicationEvent
+            event = None
+            if request_id:
+                event = CommunicationEvent.objects.filter(
+                    provider_message_id=request_id,
+                    channel="RCS",
+                ).first()
+
+            if event:
+                current_weight = status_weights.get(event.status, 0)
+                new_weight = status_weights.get(new_status, 0)
+                if new_weight >= current_weight or new_status == "FAILED":
+                    event.status = new_status
+                    event.event_name = f"RCS_{new_status}"
+                    event.metadata["status_description"] = status_desc
+                    if timestamp:
+                        event.metadata["status_timestamp"] = timestamp
+                    event.save(update_fields=["status", "event_name", "metadata"])
+            elif mobile:
+                CommunicationEvent.objects.create(
+                    campaign=delivery.campaign if delivery else None,
+                    channel="RCS",
+                    event_name=f"RCS_{new_status}",
+                    recipient=mobile,
+                    status=new_status,
+                    provider_message_id=request_id,
+                    metadata={
+                        "bot_id": bot_id,
+                        "status_description": status_desc,
+                        "udf1": udf1,
+                        "timestamp": timestamp,
+                    },
+                )
+
+        return Response({"return": True, "message": "Processed successfully"}, status=status.HTTP_200_OK)
+
+

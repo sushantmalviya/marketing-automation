@@ -1564,7 +1564,7 @@ function CampaignWizard({ assignments, initialDraft, editingCampaignId, onCancel
         {step === 2 && currentChannel && (() => {
           const isWhatsAppChannel = currentChannel.name.toUpperCase().includes("WHATS");
           const waData = isWhatsAppChannel ? parseWhatsAppTemplate(currentCT.subject, currentCT.body) : null;
-          const isSmsChannel = currentChannel.name.toUpperCase().includes("SMS");
+          const isSmsChannel = currentChannel.name.toUpperCase().includes("SMS") || currentChannel.name.toUpperCase().includes("RCS");
           const smsData = isSmsChannel ? parseSmsTemplate(currentCT.subject, currentCT.body, currentCT.template_name || form.name) : null;
           const smsAnalysis = isSmsChannel ? analyzeSmsText(currentCT.body) : null;
 
@@ -2107,7 +2107,7 @@ function CampaignWizard({ assignments, initialDraft, editingCampaignId, onCancel
           channelId={currentChannel.id}
           onClose={() => setPickerOpen(false)}
           onSelect={(template) => {
-            const isSmsCh = (currentChannel.name || "").toUpperCase().includes("SMS");
+            const isSmsCh = (currentChannel.name || "").toUpperCase().includes("SMS") || (currentChannel.name || "").toUpperCase().includes("RCS");
             const parsedSms = isSmsCh ? parseSmsTemplate(template.subject, template.body, template.name) : null;
             const bodyVal = parsedSms ? (parsedSms.body || cleanSmsContent(template.body)) : template.body;
             setCurrentCT({

@@ -67,6 +67,11 @@ def communication_metrics(user, date_from=None, date_to=None):
         channel="WHATSAPP",
         event_name="WHATSAPP_SENT",
     ).count()
+    rcs_events = events.filter(channel="RCS")
+    rcs_sent = rcs_events.exclude(event_name="RCS_REPLIED").count()
+    rcs_delivered = rcs_events.filter(status__in=["DELIVERED", "READ"]).count()
+    rcs_read = rcs_events.filter(status="READ").count()
+    rcs_replied = rcs_events.filter(event_name="RCS_REPLIED").count()
 
     return {
         "email": {
@@ -94,6 +99,12 @@ def communication_metrics(user, date_from=None, date_to=None):
                 events.filter(event_name="SMS_DELIVERED").count(),
                 sms_sent,
             ),
+        },
+        "rcs": {
+            "sent": rcs_sent,
+            "delivery_rate": rate(rcs_delivered, rcs_sent),
+            "read_rate": rate(rcs_read, rcs_sent),
+            "reply_rate": rate(rcs_replied, rcs_sent),
         },
         "whatsapp": {
             "sent": whatsapp_sent,

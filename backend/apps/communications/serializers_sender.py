@@ -67,6 +67,7 @@ class SenderIdentitySerializer(serializers.ModelSerializer):
             "status",
             "waba_id",
             "phone_number_id",
+            "bot_id",
             "business_id",
             "quality_rating",
             "verified_name",
@@ -117,5 +118,13 @@ class ConnectSMSSerializer(serializers.Serializer):
     provider = serializers.ChoiceField(choices=["TWILIO_SMS", "CUSTOM_SMS"], default="TWILIO_SMS")
     account_sid = serializers.CharField(required=False, allow_blank=True, default="")
     auth_token = serializers.CharField(write_only=True)
+
+
+class ConnectRCSSerializer(serializers.Serializer):
+    api_key = serializers.CharField(write_only=True)
+    bot_id = serializers.CharField(max_length=255)
+    display_name = serializers.CharField(required=False, allow_blank=True, default="")
+    phone_number = serializers.CharField(required=False, allow_blank=True, default="")
+
 
 
