@@ -24,6 +24,8 @@ class WhatsAppConnectionSerializer(serializers.ModelSerializer):
             "organization",
             "connected_by",
             "phone_number_id",
+            "waba_id",
+            "environment",
             "access_token",
             "is_active",
             "created_at",
