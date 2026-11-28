@@ -46,8 +46,23 @@ type ChannelTemplate = { template_id: string; template_name: string; subject: st
 type DashboardSummary = { campaigns: { total: number; draft: number; scheduled: number; sending: number; completed: number }; deliveries?: { total: number; sent: number; failed: number; pending: number; delivered: number; success_rate: number }; recent_campaigns?: { id: number; name: string; status: string; created_at: string; scheduled_at: string | null; completed_at: string | null }[] };
 type AudiencePreviewPage = { audience: { id: number; name: string }; total_customers: number; page: number; pages: number; preview: { id: number; data: Record<string, unknown> }[] };
 type CampaignDraft = { task: string; audience: string; selectedChannelIds: number[]; name: string; description: string; template_id: string; template_name: string; channel: string; subject: string; body: string; scheduled_at: string; channelTemplates: Record<string, ChannelTemplate> };
-type GeneratedContent = { id: string; content_type: string; platform: string; status: string; created_at: string; versions: { id: string; version_number: number; prompt: string; text_content: string; image_url: string | null; created_at: string }[] };
-type ContentPlatformData = { id: string; platform: string; status: string; approval_status: string; error_message?: string; scheduled_datetime: string | null; published_datetime: string | null; caption_text?: string; hashtags?: string; cta?: string; location_id?: string; first_comment?: string; caption: { caption_text: string; hashtags: string; cta: string } | null; images: { asset_url?: string; asset_name?: string }[] };
+type GeneratedContent = { id: string; content_type: string; platform?: string; original_prompt?: string; status?: string; created_at: string; platforms?: ContentPlatformData[]; versions: { id: string; version_number: number; prompt?: string; text_content?: string | null; image_url: string | null; created_at: string }[] };
+type ContentPlatformData = { id: string; platform: string; status: string; approval_status: string; error_message?: string; scheduled_datetime: string | null; published_datetime: string | null; caption_text?: string; hashtags?: string; cta?: string; location_id?: string; first_comment?: string; caption?: { caption_text: string; hashtags: string; cta: string } | null; images: { asset_url?: string; asset_name?: string }[] };
+
+function getPlatformCaption(item?: ContentPlatformData | null): string {
+  if (!item) return "";
+  return [
+    item.caption_text ?? item.caption?.caption_text,
+    item.hashtags ?? item.caption?.hashtags,
+    item.cta ?? item.caption?.cta,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+function getPostSummaryText(item: GeneratedContent): string {
+  return item.versions?.[0]?.text_content?.trim() || getPlatformCaption(item.platforms?.[0]) || "";
+}
 type ContentDraftData = { id: string; original_prompt: string; enhanced_prompt: string; image_model?: AIImageModelKey; image_quality?: AIImageQuality; image_aspect_ratio?: AIImageAspectRatio; workflow_state: string; platforms: ContentPlatformData[]; created_at: string; updated_at: string };
 type PaginatedOrList<T> = T[] | { results?: T[] };
 type AudienceOption = { id: number | string; name: string; contacts_count?: number };
@@ -233,6 +248,7 @@ export function UserContentStudio({ draftId: initialDraftId }: { draftId?: strin
   const [selected, setSelected] = useState<string[]>(contentPlatforms.map(item => item.value));
   const [current, setCurrent] = useState<ContentDraftData | null>(null);
   const [enhancerOpen, setEnhancerOpen] = useState(false);
+  const [enhancerIdemKey, setEnhancerIdemKey] = useState("");
   const [draftId, setDraftId] = useState<string | null>(null);
   const [includeCaption, setIncludeCaption] = useState(true);
   const [model, setModel] = useState<AIImageModelKey>("google_nano_banana");
@@ -361,7 +377,7 @@ export function UserContentStudio({ draftId: initialDraftId }: { draftId?: strin
   const removeDraft = useMutation({ mutationFn: (id: string) => apiClient.delete(`/api/content/content-drafts/${id}/`), onSuccess: () => { toast.success("Draft deleted"); void client.invalidateQueries({ queryKey: ["user-content-drafts"] }) }, onError: error => toast.error(parseApiError(error)) });
   const toggle = (platform: string) => setSelected(value => value.includes(platform) ? value.filter(item => item !== platform) : [...value, platform]);
   const copy = async (text: string) => { await navigator.clipboard.writeText(text); toast.success("Content copied") };
-  const download = (item: GeneratedContent) => { const text = item.versions[0]?.text_content || ""; const url = URL.createObjectURL(new Blob([text], { type: "text/plain" })); const anchor = document.createElement("a"); anchor.href = url; anchor.download = `${item.platform.toLowerCase()}-content.txt`; anchor.click(); URL.revokeObjectURL(url) };
+  const download = (item: GeneratedContent) => { const text = getPostSummaryText(item); const platformName = (item.platform || item.platforms?.[0]?.platform || "social").toLowerCase(); const url = URL.createObjectURL(new Blob([text], { type: "text/plain" })); const anchor = document.createElement("a"); anchor.href = url; anchor.download = `${platformName}-content.txt`; anchor.click(); URL.revokeObjectURL(url) };
 
   const activeDraftData = current || singleDraftQuery.data;
   if (activeDraftData) {
@@ -396,6 +412,7 @@ export function UserContentStudio({ draftId: initialDraftId }: { draftId?: strin
     {enhancerOpen && <AnimatePresence><PromptEnhancerModal
       prompt={prompt}
       draftId={draftId}
+      idempotencyKey={enhancerIdemKey}
       onClose={() => setEnhancerOpen(false)}
       onEnhanced={(enhanced) => { setPrompt(enhanced); setEnhancerOpen(false); }}
     /></AnimatePresence>}
@@ -465,7 +482,7 @@ export function UserContentStudio({ draftId: initialDraftId }: { draftId?: strin
             <span className="absolute bottom-3 right-4 text-xs text-slate-400">{prompt.length} / 2000</span>
           </div>
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-            <button type="button" className="secondary-button flex items-center gap-2 px-5 text-blue-600" disabled={!prompt.trim()} onClick={() => setEnhancerOpen(true)}><WandSparkles size={17} />Enhance Prompt</button>
+            <button type="button" className="secondary-button flex items-center gap-2 px-5 text-blue-600" disabled={!prompt.trim()} onClick={() => { setEnhancerIdemKey(generateClientIdempotencyKey()); setEnhancerOpen(true); }}><WandSparkles size={17} />Enhance Prompt</button>
             <button type="button" className="secondary-button flex items-center gap-2 px-5" disabled={!prompt} onClick={() => setPrompt("")}><Trash2 size={17} />Clear</button>
           </div>
         </section>
@@ -614,7 +631,7 @@ export function UserContentStudio({ draftId: initialDraftId }: { draftId?: strin
       history.isError ? <ErrorState error={history.error} /> : history.isLoading ? <Skeleton /> : (
         <>
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5">
-            {(history.data ?? []).map((item, index: number) => <ContentPostCard item={item} index={index} key={item.id} onCopy={() => void copy(item.versions[0]?.text_content || "")} onDownload={() => download(item)} onSave={() => save.mutate(item.id)} />)}
+            {(history.data ?? []).map((item, index: number) => <ContentPostCard item={item} index={index} key={item.id} onCopy={() => void copy(getPostSummaryText(item))} onDownload={() => download(item)} onSave={() => save.mutate(item.id)} />)}
           </div>
           {!history.isLoading && !history.data?.length && <Empty message="Generate your first post to see it here." />}
         </>
@@ -635,6 +652,10 @@ function ContentPreviewCustomize({ draft, generating, onChange, onBack, onGenera
   const [regenQuality, setRegenQuality] = useState<AIImageQuality>(draft.image_quality ?? "STANDARD");
   const [regenRatio, setRegenRatio] = useState<AIImageAspectRatio>(draft.image_aspect_ratio ?? "1:1");
   const regenIdemRef = useRef<string | null>(null);
+  const [improveOpen, setImproveOpen] = useState(false);
+  const [improveNotes, setImproveNotes] = useState("");
+  const [improveAllChannels, setImproveAllChannels] = useState(false);
+  const improveIdemRef = useRef<string | null>(null);
 
   const regenEstimateQuery = useQuery({
     queryKey: ["ai-content-regen-estimate", draft.id, regenModel, regenQuality, regenRatio],
@@ -660,11 +681,55 @@ function ContentPreviewCustomize({ draft, generating, onChange, onBack, onGenera
     setImageRegenOpen(true);
   };
 
-  const active = draft.platforms.find(item => item.id === activeId) ?? draft.platforms[0]; const caption = active ? (edits[active.id] ?? [active.caption?.caption_text, active.caption?.hashtags, active.caption?.cta].filter(Boolean).join("\n\n")) : ""; const firstComment = active ? (firstCommentEdits[active.id] ?? active.first_comment ?? "") : ""; const location = active ? (locationEdits[active.id] ?? active.location_id ?? "") : ""; const image = resolveApiUrl(active?.images[0]?.asset_url); const meta = contentPlatforms.find(item => item.value === active?.platform); const ActiveIcon = meta?.icon; const isFacebook = active?.platform === "FACEBOOK"; const isInstagram = active?.platform === "INSTAGRAM"; const isLinkedIn = active?.platform === "LINKEDIN"; const isX = active?.platform === "X"; const contentLimit = isX ? 280 : isLinkedIn ? 3000 : 2200; const firstCommentLimit = isFacebook ? 800 : 300;
+  const active = draft.platforms.find(item => item.id === activeId) ?? draft.platforms[0];
+  const caption = active ? (edits[active.id] ?? getPlatformCaption(active)) : "";
+  const firstComment = active ? (firstCommentEdits[active.id] ?? active.first_comment ?? "") : "";
+  const location = active ? (locationEdits[active.id] ?? active.location_id ?? "") : "";
+  const image = resolveApiUrl(active?.images[0]?.asset_url);
+  const meta = contentPlatforms.find(item => item.value === active?.platform);
+  const ActiveIcon = meta?.icon;
+  const isFacebook = active?.platform === "FACEBOOK";
+  const isInstagram = active?.platform === "INSTAGRAM";
+  const isLinkedIn = active?.platform === "LINKEDIN";
+  const isX = active?.platform === "X";
+  const contentLimit = isX ? 280 : isLinkedIn ? 3000 : 2200;
+  const firstCommentLimit = isFacebook ? 800 : 300;
   const refresh = async () => { const updated = (await apiClient.get<ContentDraftData>(`/api/content/content-drafts/${draft.id}/`, { timeout: 60000 })).data; onChange(updated); return updated };
   const run = async (label: string, operation: () => Promise<void>) => { setBusy(label); try { await operation() } catch (error) { const responseData = axios.isAxiosError(error) ? (error.response?.data as { refunded?: boolean; refunded_credits?: number } | undefined) : undefined; if (responseData?.refunded) { toast.error(`${parseApiError(error)} (${responseData.refunded_credits ?? 0} credits automatically refunded.)`); } else { toast.error(parseApiError(error)); } } finally { setBusy("") } };
-  const persist = async (showToast = true) => { if (!active) return; await apiClient.patch(`/api/content/content-drafts/${draft.id}/platforms/${active.id}/`, { caption_text: caption, hashtags: "", cta: "", first_comment: firstComment, location_id: location }, { timeout: 60000 }); await refresh(); if (showToast) toast.success("Draft saved") };
-  const regenerate = async (images: boolean, captions: boolean, options?: { changeReason?: string; model?: AIImageModelKey; quality?: AIImageQuality; aspectRatio?: AIImageAspectRatio }) =>
+  const persist = async (showToast = true) => {
+    const editedIds = Array.from(
+      new Set([
+        ...Object.keys(edits),
+        ...Object.keys(firstCommentEdits),
+        ...Object.keys(locationEdits),
+      ])
+    ).filter(id => draft.platforms.some(platform => platform.id === id));
+
+    if (editedIds.length > 0) {
+      await Promise.all(
+        editedIds.map(id => {
+          const target = draft.platforms.find(platform => platform.id === id)!;
+          return apiClient.patch(
+            `/api/content/content-drafts/${draft.id}/platforms/${id}/`,
+            {
+              caption_text: edits[id] ?? getPlatformCaption(target),
+              hashtags: "",
+              cta: "",
+              first_comment: firstCommentEdits[id] ?? target.first_comment ?? "",
+              location_id: locationEdits[id] ?? target.location_id ?? "",
+            },
+            { timeout: 60000 }
+          );
+        })
+      );
+      setEdits({});
+      setFirstCommentEdits({});
+      setLocationEdits({});
+    }
+    await refresh();
+    if (showToast) toast.success("Draft saved");
+  };
+  const regenerate = async (images: boolean, captions: boolean, options?: { changeReason?: string; model?: AIImageModelKey; quality?: AIImageQuality; aspectRatio?: AIImageAspectRatio; platformId?: string }) =>
     run(images ? "image" : "caption", async () => {
       if (images && !regenIdemRef.current) {
         regenIdemRef.current = generateClientIdempotencyKey();
@@ -676,6 +741,7 @@ function ContentPreviewCustomize({ draft, generating, onChange, onBack, onGenera
             reason: images ? (options?.changeReason?.trim() || "Replace post image") : "Improve caption",
             generate_images: images,
             generate_captions: captions,
+            ...(captions && options?.platformId ? { platform_id: options.platformId } : {}),
             ...(images ? {
               model: options?.model ?? regenModel,
               quality: options?.quality ?? regenQuality,
@@ -686,7 +752,17 @@ function ContentPreviewCustomize({ draft, generating, onChange, onBack, onGenera
           { timeout: 180000 }
         );
         await refresh();
-        if (captions) { setEdits({}); }
+        if (captions) {
+          if (options?.platformId) {
+            setEdits(prev => {
+              const next = { ...prev };
+              delete next[options.platformId!];
+              return next;
+            });
+          } else {
+            setEdits({});
+          }
+        }
         if (images) { setImageRegenOpen(false); setImageChangeNote(""); }
         void client.invalidateQueries({ queryKey: ["ai-content-estimate"] });
         void client.invalidateQueries({ queryKey: ["ai-content-regen-estimate"] });
@@ -703,6 +779,57 @@ function ContentPreviewCustomize({ draft, generating, onChange, onBack, onGenera
         }
       }
     });
+  const openImproveModal = () => {
+    setImproveNotes("");
+    setImproveAllChannels(false);
+    improveIdemRef.current = null;
+    setImproveOpen(true);
+  };
+
+  const improveCaption = () =>
+    run("improve", async () => {
+      if (!active || !improveNotes.trim()) return;
+      if (!improveIdemRef.current) {
+        improveIdemRef.current = generateClientIdempotencyKey();
+      }
+      try {
+        await apiClient.post(
+          `/api/content/content-drafts/${draft.id}/improve_caption/`,
+          {
+            platform_id: active.id,
+            instructions: improveNotes.trim(),
+            apply_to_all: improveAllChannels,
+            current_caption: caption,
+            idempotency_key: improveIdemRef.current,
+          },
+          { timeout: 180000 }
+        );
+        await refresh();
+        if (improveAllChannels) {
+          setEdits({});
+        } else {
+          setEdits(prev => {
+            const next = { ...prev };
+            delete next[active.id];
+            return next;
+          });
+        }
+        setImproveOpen(false);
+        setImproveNotes("");
+        void client.invalidateQueries({ queryKey: ["ai-content-estimate"] });
+        void client.invalidateQueries({ queryKey: ["sa-billing"] });
+        void client.invalidateQueries({ queryKey: ["user-content-drafts"] });
+        toast.success(
+          improveAllChannels
+            ? "Captions improved across all channels"
+            : "Caption improved successfully"
+        );
+      } finally {
+        improveIdemRef.current = null;
+        void client.invalidateQueries({ queryKey: ["sa-billing"] });
+      }
+    });
+
   const schedule = () => run("schedule", async () => { if (!scheduleAt) throw new Error("Select a future date and time."); await persist(false); await apiClient.post(`/api/content/content-drafts/${draft.id}/schedule/`, { schedules: Object.fromEntries(draft.platforms.map(item => [item.platform, new Date(scheduleAt).toISOString()])) }, { timeout: 60000 }); await refresh(); toast.success("Content scheduled") });
   const publish = () => run("publish", async () => { 
     await persist(false); 
@@ -734,7 +861,7 @@ function ContentPreviewCustomize({ draft, generating, onChange, onBack, onGenera
   });
   return <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}><button className="mb-5 flex items-center gap-2 text-sm font-semibold text-slate-700" onClick={onBack}><ChevronLeft size={17} />Back to Content Studio</button><div className="flex flex-wrap items-start justify-between gap-4"><PageHeading title="Preview & Customize" subtitle="Review and refine your content before publishing." /><div className="flex gap-3"><button className="secondary-button px-5" disabled={generating || !!busy} onClick={() => void run("save", () => persist())}><Save size={17} />{busy === "save" ? "Saving..." : "Save to Drafts"}</button></div></div>{generating && <div className="mt-5 flex items-center gap-3 rounded-2xl border border-blue-200 bg-blue-50 px-5 py-4 text-sm font-semibold text-blue-800 shadow-sm"><LoaderCircle className="animate-spin" size={20} /><div><p>Generating your prompt-based image and captions…</p><p className="mt-1 text-xs font-normal text-blue-600">The preview is open. It will update automatically when AI generation finishes.</p></div></div>}
     <div className="mt-6 grid overflow-hidden rounded-xl border border-slate-200 bg-white sm:grid-cols-4">{draft.platforms.map(platform => { const item = contentPlatforms.find(entry => entry.value === platform.platform); const Icon = item?.icon; const isFailed = platform.status === "FAILED"; return <button className={`flex items-center justify-center gap-2 border-b-2 px-4 py-4 text-sm font-bold transition ${active?.id === platform.id ? "border-blue-600 bg-blue-50/40 text-blue-700" : "border-transparent hover:bg-slate-50"} ${isFailed ? "text-red-600" : ""}`} key={platform.id} onClick={() => setActiveId(platform.id)}>{Icon ? <Icon className={isFailed ? "text-red-600" : item?.tone} size={19} /> : <b>𝕏</b>}{item?.label}{isFailed && <span title={platform.error_message || "Publish failed"}><InfoIcon size={15} className="ml-1 text-red-500" /></span>}</button> })}</div>
-    <div className="mt-6 grid gap-6 xl:grid-cols-[1.02fr_.98fr]"><section><div className="mb-1 flex flex-wrap items-center justify-between gap-2"><h2 className="flex items-center gap-2 text-lg font-black">{ActiveIcon ? <ActiveIcon className={meta?.tone} size={20} /> : <b>𝕏</b>}{isFacebook ? "Facebook Post Preview" : isInstagram ? "Instagram Feed Preview" : isLinkedIn ? "LinkedIn Post Preview" : isX ? "X (Twitter) Post Preview" : `${meta?.label} Post Preview`}</h2><button type="button" className="secondary-button flex items-center gap-1.5 px-3 py-1.5 text-xs" disabled={generating || !!busy} onClick={openImageRegenModal}><RefreshCw size={14} />{busy === "image" ? "Regenerating Image..." : "Regenerate Image"}</button></div>{(isFacebook || isLinkedIn || isX) && <p className="mb-4 text-sm text-slate-500">{isFacebook ? "This is how your post will appear in the Facebook feed." : isLinkedIn ? "This is how your post will appear on LinkedIn." : "This is how your post will appear on X."}</p>}<SocialContentPreview platform={active?.platform ?? "INSTAGRAM"} caption={caption} image={image} location={location} /></section><div className="space-y-4"><section className="sa-card p-5"><h2 className="font-black">{isFacebook || isLinkedIn || isX ? "Post Content" : "Caption"}</h2><label className="field mt-4">{isX && <span>Content</span>}{isLinkedIn && <span>Caption</span>}<textarea maxLength={contentLimit} rows={9} value={caption} onChange={event => active && setEdits(value => ({ ...value, [active.id]: event.target.value }))} /><small className="text-right">{caption.length} / {contentLimit}</small></label><div className="mt-4 flex flex-wrap justify-between gap-3"><button className="secondary-button px-4" disabled={!!busy} onClick={() => void regenerate(false, true)}><RefreshCw size={16} />{busy === "caption" ? "Regenerating..." : "Regenerate"}</button><button className="primary-button px-4" disabled={!!busy} onClick={() => void run("improve", () => persist())}><Sparkles size={16} />{isX ? "Improve Content" : "Improve Caption"}</button></div></section>
+    <div className="mt-6 grid gap-6 xl:grid-cols-[1.02fr_.98fr]"><section><div className="mb-1 flex flex-wrap items-center justify-between gap-2"><h2 className="flex items-center gap-2 text-lg font-black">{ActiveIcon ? <ActiveIcon className={meta?.tone} size={20} /> : <b>𝕏</b>}{isFacebook ? "Facebook Post Preview" : isInstagram ? "Instagram Feed Preview" : isLinkedIn ? "LinkedIn Post Preview" : isX ? "X (Twitter) Post Preview" : `${meta?.label} Post Preview`}</h2><button type="button" className="secondary-button flex items-center gap-1.5 px-3 py-1.5 text-xs" disabled={generating || !!busy} onClick={openImageRegenModal}><RefreshCw size={14} />{busy === "image" ? "Regenerating Image..." : "Regenerate Image"}</button></div>{(isFacebook || isLinkedIn || isX) && <p className="mb-4 text-sm text-slate-500">{isFacebook ? "This is how your post will appear in the Facebook feed." : isLinkedIn ? "This is how your post will appear on LinkedIn." : "This is how your post will appear on X."}</p>}<SocialContentPreview platform={active?.platform ?? "INSTAGRAM"} caption={caption} image={image} location={location} /></section><div className="space-y-4"><section className="sa-card p-5"><h2 className="font-black">{isFacebook || isLinkedIn || isX ? "Post Content" : "Caption"}</h2><label className="field mt-4">{isX && <span>Content</span>}{isLinkedIn && <span>Caption</span>}<textarea maxLength={contentLimit} rows={9} value={caption} onChange={event => active && setEdits(value => ({ ...value, [active.id]: event.target.value }))} /><small className="text-right">{caption.length} / {contentLimit}</small></label><div className="mt-4 flex flex-wrap justify-between gap-3"><button className="secondary-button px-4" disabled={generating || !!busy || !active} onClick={() => void regenerate(false, true, { platformId: active?.id })}><RefreshCw size={16} />{busy === "caption" ? "Regenerating..." : "Regenerate"}</button><button type="button" className="primary-button px-4 disabled:cursor-not-allowed disabled:opacity-50" disabled={generating || !!busy || !active || !caption.trim()} onClick={openImproveModal}><Sparkles size={16} />{isX ? "Improve Content" : "Improve Caption"}</button></div></section>
       <section className="sa-card p-5"><h2 className="font-black">Post Settings</h2>{isX ? <><label className="field mt-4"><span>Who can reply?</span><select defaultValue="Everyone"><option>Everyone</option><option>Accounts you follow</option><option>Verified accounts</option><option>Only accounts you mention</option></select></label><div className="mt-4 space-y-3 text-sm"><p className="font-semibold">Add to your post</p><label className="flex items-center gap-2"><input defaultChecked type="checkbox" />Allow replies</label><label className="flex items-center gap-2"><input defaultChecked type="checkbox" />Allow reposts</label><label className="flex items-center gap-2"><input defaultChecked type="checkbox" />Show engagement metrics</label></div></> : isLinkedIn ? <><label className="field mt-4"><span>Who can see this post?</span><select defaultValue="Anyone"><option>Anyone</option><option>Connections only</option><option>Group members</option></select></label><div className="mt-4 space-y-3 text-sm"><p className="font-semibold">Add to</p><label className="flex items-center gap-2"><input defaultChecked type="checkbox" />Notify connections</label><label className="flex items-center gap-2"><input defaultChecked type="checkbox" />Allow comments</label><label className="flex items-center gap-2"><input defaultChecked type="checkbox" />Allow reposts</label></div></> : <><div className="mt-4 flex flex-wrap gap-5 text-sm">{isFacebook ? <><label className="flex items-center gap-2"><input checked={publishAs !== "Your Page and Groups"} name="publishAs" type="radio" onChange={() => setPublishAs("Your Page")} />Your Page</label><label className="flex items-center gap-2"><input checked={publishAs === "Your Page and Groups"} name="publishAs" type="radio" onChange={() => setPublishAs("Your Page and Groups")} />Your Page and Groups</label></> : <><label className="flex items-center gap-2"><input checked={publishAs !== "Reel"} name="publishAs" type="radio" onChange={() => setPublishAs("Feed Post")} />Feed Post</label><label className="flex items-center gap-2"><input checked={publishAs === "Reel"} name="publishAs" type="radio" onChange={() => setPublishAs("Reel")} />Reel</label></>}</div><label className="field mt-4"><span>First Comment (Optional)</span><textarea maxLength={firstCommentLimit} rows={3} value={firstComment} onChange={event => active && setFirstCommentEdits(value => ({ ...value, [active.id]: event.target.value }))} /><small className="text-right">{firstComment.length} / {firstCommentLimit}</small></label>{isFacebook ? <label className="field mt-4"><span>Audience</span><select defaultValue="Public"><option>Public</option><option>Friends</option><option>Only me</option></select></label> : <label className="field mt-4"><span>Location (Optional)</span><input value={location} onChange={event => active && setLocationEdits(value => ({ ...value, [active.id]: event.target.value }))} /></label>}</>}{!isLinkedIn && <label className="field mt-4"><span>{isX ? "Schedule (Optional)" : "Schedule"}</span><input min={new Date().toISOString().slice(0, 16)} type="datetime-local" value={scheduleAt} onChange={event => setScheduleAt(event.target.value)} /></label>}</section></div></div>
     <div className="sa-card sticky bottom-3 mt-6 flex flex-wrap justify-between gap-3 p-4"><div className="flex gap-3"><button className="secondary-button px-5" onClick={() => document.querySelector<HTMLTextAreaElement>("textarea[maxlength]")?.focus()}><FileText size={16} />Edit Content</button><button className="secondary-button px-5" onClick={onGenerateNew}><Sparkles size={16} />Generate New</button></div><div className="flex gap-3"><button className="primary-button px-7" disabled={!!busy} onClick={publish}><Send size={17} />{busy === "publish" ? "Publishing..." : "Publish Now"}</button><button className="primary-button px-7" disabled={!!busy} onClick={schedule}><CalendarClock size={17} />{busy === "schedule" ? "Scheduling..." : "Schedule"}</button></div></div>
     {imageRegenOpen && (
@@ -823,6 +950,89 @@ function ContentPreviewCustomize({ draft, generating, onChange, onBack, onGenera
         </div>
       </div>
     )}
+    {improveOpen && active && (
+      <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="improve-caption-title">
+        <div className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
+          <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
+            <div>
+              <h3 id="improve-caption-title" className="text-lg font-black text-slate-900">
+                Improve {isX ? "Content" : "Caption"} ({meta?.label})
+              </h3>
+              <p className="text-xs text-slate-500">
+                Describe what changes you want AI to make to your existing caption.
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="Close"
+              className="icon-button"
+              disabled={busy === "improve"}
+              onClick={() => setImproveOpen(false)}
+            >
+              <X size={18} />
+            </button>
+          </div>
+
+          <label className="block space-y-2">
+            <span className="block text-sm font-bold text-slate-800">
+              What changes would you like to make? <b className="text-red-500">*</b>
+            </span>
+            <textarea
+              rows={4}
+              maxLength={2000}
+              value={improveNotes}
+              onChange={(e) => setImproveNotes(e.target.value)}
+              placeholder="e.g., Make it punchier, highlight our limited-time offer, and add a clearer CTA..."
+              className="w-full resize-y rounded-xl border border-slate-200 bg-white p-3.5 text-sm outline-none transition focus:border-blue-400 focus:ring-4 focus:ring-blue-100"
+            />
+          </label>
+
+          {draft.platforms.length > 1 && (
+            <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                checked={improveAllChannels}
+                onChange={(e) => setImproveAllChannels(e.target.checked)}
+              />
+              <span>
+                <strong className="block font-semibold text-slate-900">
+                  Apply these changes to all {draft.platforms.length} channel captions
+                </strong>
+                <span className="text-xs text-slate-500">
+                  Updates {draft.platforms.map((p) => pretty(p.platform)).join(", ")} using each platform&apos;s format rules.
+                </span>
+              </span>
+            </label>
+          )}
+
+          <div className="rounded-xl border border-blue-100 bg-blue-50/70 px-4 py-2.5 text-xs font-semibold text-blue-800">
+            Estimated cost: {(improveAllChannels ? draft.platforms.length : 1) * 5} credits (
+            {improveAllChannels ? `${draft.platforms.length} channels × 5 cr` : "active channel only"})
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              className="secondary-button px-5"
+              disabled={busy === "improve"}
+              onClick={() => setImproveOpen(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="primary-button px-6 disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={!improveNotes.trim() || busy === "improve"}
+              onClick={() => void improveCaption()}
+            >
+              <Sparkles size={15} />
+              {busy === "improve" ? "Improving..." : `Apply & Improve`}
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
   </motion.div>;
 }
 
@@ -834,7 +1044,7 @@ function SocialContentPreview({ platform, caption, image, location }: { platform
   return <article className="mx-auto max-w-xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"><header className="flex items-center gap-3 p-4"><span className="grid h-11 w-11 place-items-center rounded-full bg-gradient-to-br from-pink-500 to-violet-600 font-black text-white">M</span><div><b>{platform === "INSTAGRAM" ? "yourbrand_official" : "Your Brand"}</b><p className="text-xs text-slate-500">{isFacebook ? "Just now · Public" : location || "Just now"}</p></div><MoreVertical className="ml-auto" /></header>{platform !== "INSTAGRAM" && <p className="whitespace-pre-wrap px-4 pb-4 text-sm leading-6">{caption}</p>}{media}<div className="flex items-center justify-between px-4 py-3 text-sm text-slate-600"><span className="flex gap-1"><Heart className="text-rose-500" size={19} />{isFacebook ? "1.2K" : "1,245 likes"}</span><span>32 Comments · 89 Shares</span></div><div className="grid grid-cols-3 border-t border-slate-100 py-3 text-sm"><span className="flex justify-center gap-2"><ThumbsUp size={18} />Like</span><span className="flex justify-center gap-2"><MessageCircle size={18} />Comment</span><span className="flex justify-center gap-2"><Share2 size={18} />Share</span></div>{platform === "INSTAGRAM" && <p className="whitespace-pre-wrap px-4 pb-5 text-sm leading-6"><b>yourbrand_official </b>{caption}</p>}</article>
 }
 
-function ContentPostCard({ item, index, onCopy, onDownload, onSave }: { item: GeneratedContent; index: number; onCopy: () => void; onDownload: () => void; onSave: () => void }) { const version = item.versions[0]; const platform = contentPlatforms.find(entry => entry.value === item.platform); const Icon = platform?.icon; return <motion.article initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: index * .04 }} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm transition hover:-translate-y-1 hover:shadow-lg"><div className="relative grid h-36 place-items-center overflow-hidden bg-gradient-to-br from-blue-100 via-indigo-50 to-violet-200">{version?.image_url ? <NextImage unoptimized alt="Generated content" className="h-full w-full object-cover" height={300} src={version.image_url} width={500} /> : <span className="grid h-16 w-16 place-items-center rounded-2xl bg-white/80 text-blue-600 shadow-lg">{Icon ? <Icon size={32} /> : <b className="text-3xl">𝕏</b>}</span>}<span className="absolute right-3 top-3 flex items-center gap-1 rounded-lg bg-white/90 px-2 py-1 text-[10px] font-semibold shadow">{Icon ? <Icon className={platform?.tone} size={13} /> : "𝕏"}{platform?.label || pretty(item.platform)}</span></div><div className="p-4"><h3 className="line-clamp-2 min-h-10 font-black text-slate-950">{version?.text_content?.split(/[.!?]/)[0] || `${pretty(item.platform)} Content`}</h3><p className="mt-2 line-clamp-2 min-h-10 text-xs leading-5 text-slate-600">{version?.text_content || version?.prompt || "Generated marketing content"}</p><p className="mt-3 text-xs text-slate-500">{formatDate(item.created_at)}</p><div className="mt-4 flex gap-2"><button aria-label="Copy content" className="icon-button !border !border-slate-200" onClick={onCopy}><Copy size={15} /></button><button aria-label="Download content" className="icon-button !border !border-slate-200" onClick={onDownload}><Download size={15} /></button><button aria-label="Save to asset library" className="icon-button !border !border-slate-200" disabled={false} onClick={onSave}><MoreVertical size={15} /></button></div></div></motion.article> }
+function ContentPostCard({ item, index, onCopy, onDownload, onSave }: { item: GeneratedContent; index: number; onCopy: () => void; onDownload: () => void; onSave: () => void }) { const version = item.versions?.[0]; const firstPlatform = item.platforms?.[0]; const resolvedPlatform = item.platform || firstPlatform?.platform || "INSTAGRAM"; const platform = contentPlatforms.find(entry => entry.value === resolvedPlatform); const Icon = platform?.icon; const summaryText = getPostSummaryText(item); const previewImg = version?.image_url || resolveApiUrl(firstPlatform?.images?.[0]?.asset_url); return <motion.article initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: index * .04 }} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm transition hover:-translate-y-1 hover:shadow-lg"><div className="relative grid h-36 place-items-center overflow-hidden bg-gradient-to-br from-blue-100 via-indigo-50 to-violet-200">{previewImg ? <NextImage unoptimized alt="Generated content" className="h-full w-full object-cover" height={300} src={previewImg} width={500} /> : <span className="grid h-16 w-16 place-items-center rounded-2xl bg-white/80 text-blue-600 shadow-lg">{Icon ? <Icon size={32} /> : <b className="text-3xl">𝕏</b>}</span>}<span className="absolute right-3 top-3 flex items-center gap-1 rounded-lg bg-white/90 px-2 py-1 text-[10px] font-semibold shadow">{Icon ? <Icon className={platform?.tone} size={13} /> : "𝕏"}{platform?.label || pretty(resolvedPlatform)}</span></div><div className="p-4"><h3 className="line-clamp-2 min-h-10 font-black text-slate-950">{(summaryText || item.original_prompt)?.split(/[.!?]/)[0] || `${pretty(resolvedPlatform)} Content`}</h3><p className="mt-2 line-clamp-2 min-h-10 text-xs leading-5 text-slate-600">{summaryText || version?.prompt || item.original_prompt || "Generated marketing content"}</p><p className="mt-3 text-xs text-slate-500">{formatDate(item.created_at)}</p><div className="mt-4 flex gap-2"><button aria-label="Copy content" className="icon-button !border !border-slate-200" onClick={onCopy}><Copy size={15} /></button><button aria-label="Download content" className="icon-button !border !border-slate-200" onClick={onDownload}><Download size={15} /></button><button aria-label="Save to asset library" className="icon-button !border !border-slate-200" disabled={false} onClick={onSave}><MoreVertical size={15} /></button></div></div></motion.article> }
 
 export function UserTasks() {
   const { startDate, endDate, picker } = useDateRange();
@@ -1564,7 +1774,7 @@ function CampaignWizard({ assignments, initialDraft, editingCampaignId, onCancel
         {step === 2 && currentChannel && (() => {
           const isWhatsAppChannel = currentChannel.name.toUpperCase().includes("WHATS");
           const waData = isWhatsAppChannel ? parseWhatsAppTemplate(currentCT.subject, currentCT.body) : null;
-          const isSmsChannel = currentChannel.name.toUpperCase().includes("SMS");
+          const isSmsChannel = currentChannel.name.toUpperCase().includes("SMS") || currentChannel.name.toUpperCase().includes("RCS");
           const smsData = isSmsChannel ? parseSmsTemplate(currentCT.subject, currentCT.body, currentCT.template_name || form.name) : null;
           const smsAnalysis = isSmsChannel ? analyzeSmsText(currentCT.body) : null;
 
@@ -2107,7 +2317,7 @@ function CampaignWizard({ assignments, initialDraft, editingCampaignId, onCancel
           channelId={currentChannel.id}
           onClose={() => setPickerOpen(false)}
           onSelect={(template) => {
-            const isSmsCh = (currentChannel.name || "").toUpperCase().includes("SMS");
+            const isSmsCh = (currentChannel.name || "").toUpperCase().includes("SMS") || (currentChannel.name || "").toUpperCase().includes("RCS");
             const parsedSms = isSmsCh ? parseSmsTemplate(template.subject, template.body, template.name) : null;
             const bodyVal = parsedSms ? (parsedSms.body || cleanSmsContent(template.body)) : template.body;
             setCurrentCT({

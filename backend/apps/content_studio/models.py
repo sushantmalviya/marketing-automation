@@ -61,36 +61,6 @@ class BrandVoice(TimeStampedUUIDModel):
         return f"Brand Voice ({self.organization.name})" if self.organization_id else "Brand Voice"
 
 
-class ContentTemplate(TimeStampedUUIDModel):
-
-    name = models.CharField(max_length=255, db_index=True)
-    description = models.TextField(blank=True)
-    prompt_template = models.TextField(help_text="Use {{variables}} for dynamic injection")
-    
-    content_type = models.CharField(
-        max_length=20,
-        choices=[
-            ("EMAIL", "Email"),
-            ("BLOG", "Blog"),
-            ("AD_COPY", "Ad Copy"),
-            ("SOCIAL", "Social Media"),
-            ("CAPTION", "Caption")
-        ],
-        blank=True,
-        null=True
-    )
-    
-
-    is_active = models.BooleanField(default=True)
-
-    class Meta:
-        db_table = "content_templates"
-        ordering = ["name"]
-
-    def __str__(self):
-        return self.name
-
-
 # --- New Campaign Workflow Models ---
 
 class ContentDraft(TimeStampedUUIDModel):
@@ -373,3 +343,56 @@ class ImageGenerationJob(TimeStampedUUIDModel):
 
     def __str__(self):
         return f"{self.model_key} [{self.quality} {self.aspect_ratio}] - {self.status}"
+
+
+class TextGenerationJob(TimeStampedUUIDModel):
+    """Idempotency and audit record for AI text/caption generation and prompt analysis."""
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        COMPLETED = "COMPLETED", "Completed"
+        FAILED = "FAILED", "Failed"
+
+    organization = models.ForeignKey(
+        "accounts.Organization",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="text_generation_jobs",
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="text_generation_jobs",
+    )
+    draft = models.ForeignKey(
+        ContentDraft,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="text_jobs",
+    )
+    endpoint = models.CharField(max_length=64, db_index=True)
+    idempotency_key = models.CharField(max_length=128, db_index=True)
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.PENDING,
+        db_index=True,
+    )
+    response_payload = models.JSONField(default=dict, blank=True)
+    error_message = models.TextField(blank=True)
+
+    class Meta:
+        db_table = "content_text_generation_jobs"
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "endpoint", "idempotency_key"],
+                condition=~models.Q(idempotency_key=""),
+                name="uniq_content_text_job_idempotency",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.endpoint} ({self.idempotency_key}) - {self.status}"

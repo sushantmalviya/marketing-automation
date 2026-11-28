@@ -5,22 +5,22 @@ from .providers.gemini_provider import GeminiProvider
 from .providers.huggingface_provider import HuggingFaceProvider
 from .providers.openai_provider import OpenAIProvider
 from .prompt_builders import (
-    SpecPromptBuilder,
-    QuestionPromptBuilder,
-    EnhancerPromptBuilder,
     ImagePromptBuilder,
-    CaptionPromptBuilder
+    CaptionPromptBuilder,
 )
 from .exceptions import AIProviderError
 
 logger = logging.getLogger(__name__)
 
+ALLOWED_SOCIAL_PLATFORMS = {"FACEBOOK", "INSTAGRAM", "LINKEDIN", "X"}
+
+
 class AIOrchestrator:
     """
-    Coordinates the AI workflow by selecting prompt builders and calling the provider.
-    Business logic and side-effects (billing, versioning) are handled by AILifecycleService, not here.
+    Coordinates the AI workflow for the 4 social media platforms (IG, FB, LI, X)
+    and the 10-question prompt analyzer.
     """
-    
+
     def __init__(self):
         default_text_provider = (getattr(settings, "DEFAULT_TEXT_PROVIDER", "openai") or "openai").lower()
         if default_text_provider == "huggingface" and getattr(settings, "HF_TOKEN", None):
@@ -32,6 +32,15 @@ class AIOrchestrator:
         # Use Google Nano Banana 2.1 as the default image provider in Content Studio.
         self.image_provider = GeminiProvider()
 
+    @staticmethod
+    def _ensure_social_platform(platform: str) -> str:
+        normalized = str(platform or "").strip().upper()
+        if normalized not in ALLOWED_SOCIAL_PLATFORMS:
+            raise AIProviderError(
+                f"Unsupported caption platform '{platform}'. Only FACEBOOK, INSTAGRAM, LINKEDIN, and X are supported."
+            )
+        return normalized
+
     def _clean_json_response(self, text: str) -> str:
         text = text.strip()
         if text.startswith("```json"):
@@ -41,37 +50,6 @@ class AIOrchestrator:
         if text.endswith("```"):
             text = text[:-3]
         return text.strip()
-
-    def extract_content_spec(self, user_prompt: str) -> dict:
-        """
-        Extracts a structured JSON spec from raw user text.
-        """
-        builder = SpecPromptBuilder()
-        prompt = builder.build(user_prompt)
-        
-        raw_response = self.text_provider.generate_text(prompt, json_response=True)
-        raw_response = self._clean_json_response(raw_response)
-        try:
-            return json.loads(raw_response)
-        except json.JSONDecodeError as e:
-            logger.error(f"Failed to parse spec JSON: {raw_response}")
-            raise AIProviderError("AI returned invalid JSON for the Content Spec.") from e
-
-    def generate_questions(self, content_spec: dict, brand_identity: dict) -> list:
-        """
-        Generates clarifying questions based on the spec and brand identity.
-        """
-        builder = QuestionPromptBuilder()
-        prompt = builder.build(content_spec, brand_identity)
-        
-        raw_response = self.text_provider.generate_text(prompt, json_response=True)
-        raw_response = self._clean_json_response(raw_response)
-        try:
-            parsed = json.loads(raw_response)
-            return parsed.get("questions", [])
-        except json.JSONDecodeError as e:
-            logger.error(f"Failed to parse questions JSON: {raw_response}")
-            raise AIProviderError("AI returned invalid JSON for the Questions.") from e
 
     def extract_spec_and_questions(self, user_prompt: str, brand_identity: dict) -> dict:
         """
@@ -141,15 +119,6 @@ EXPECTED JSON SCHEMA:
             logger.error(f"Failed to parse combined spec+questions JSON: {raw_response}")
             raise AIProviderError("AI returned invalid JSON for spec and questions.") from e
 
-    def enhance_prompt(self, content_spec: dict, user_answers: dict) -> str:
-        """
-        Enhances the prompt into a master generative prompt.
-        """
-        builder = EnhancerPromptBuilder()
-        prompt = builder.build(content_spec, user_answers)
-        
-        return self.text_provider.generate_text(prompt)
-
     def build_and_generate_image(self, enhanced_prompt: str, brand_identity: dict, platform: str, size: str, reason: str = "") -> str:
         """
         Generates an image specific to the platform.
@@ -171,12 +140,35 @@ EXPECTED JSON SCHEMA:
 
     def build_and_generate_caption(self, enhanced_prompt: str, platform: str, brand_identity: dict, reason: str = "") -> str:
         """
-        Generates a caption specific to the platform.
+        Generates a caption strictly for one of the 4 supported social media platforms.
         """
+        normalized_platform = self._ensure_social_platform(platform)
         builder = CaptionPromptBuilder()
-        caption_prompt = builder.build(enhanced_prompt, platform, brand_identity)
-        
+        caption_prompt = builder.build(enhanced_prompt, normalized_platform, brand_identity)
+
         if reason:
             caption_prompt += f"\n\nUSER FEEDBACK FOR REGENERATION: Please explicitly modify the caption based on this feedback: {reason}"
-            
+
         return self.text_provider.generate_text(caption_prompt)
+
+    def build_and_improve_caption(
+        self,
+        existing_caption: str,
+        change_instructions: str,
+        platform: str,
+        brand_identity: dict,
+        reference_prompt: str = "",
+    ) -> str:
+        """
+        Revises an existing social caption based on explicit user change instructions.
+        """
+        normalized_platform = self._ensure_social_platform(platform)
+        builder = CaptionPromptBuilder()
+        prompt = builder.build_improve(
+            existing_caption=existing_caption,
+            change_instructions=change_instructions,
+            platform=normalized_platform,
+            brand_identity=brand_identity,
+            reference_prompt=reference_prompt,
+        )
+        return self.text_provider.generate_text(prompt)

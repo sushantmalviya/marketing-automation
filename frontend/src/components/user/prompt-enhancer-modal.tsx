@@ -39,9 +39,12 @@ interface AnalyzeResponse {
 interface Props {
   prompt: string;
   draftId: string | null;
+  idempotencyKey?: string;
   onClose: () => void;
   onEnhanced: (enhanced: string) => void;
 }
+
+const inFlightAnalyzeRequests = new Map<string, Promise<AnalyzeResponse>>();
 
 /* ─── Progress bar ───────────────────────────────────────── */
 function ProgressBar({ current, total }: { current: number; total: number }) {
@@ -142,33 +145,55 @@ function QuestionCard({
 }
 
 /* ─── Main modal ─────────────────────────────────────────── */
-export function PromptEnhancerModal({ prompt, draftId, onClose, onEnhanced }: Props) {
+export function PromptEnhancerModal({ prompt, draftId, idempotencyKey, onClose, onEnhanced }: Props) {
   const [phase, setPhase]         = useState<"loading" | "questions" | "enhancing">("loading");
   const [questions, setQuestions] = useState<Question[]>([]);
   const [contentSpec, setContentSpec] = useState<Record<string, unknown>>({});
   const [step, setStep]           = useState(0);
   const [answers, setAnswers]     = useState<Record<number, string | string[]>>({});
   const [error, setError]         = useState<string | null>(null);
+  const fallbackKeyRef = useRef<string>("");
 
-  /* ── Step 1 – fetch questions on mount ── */
+  /* ── Step 1 – fetch questions once per open session (StrictMode-safe) ── */
   useEffect(() => {
     let cancelled = false;
+    const trimmedPrompt = prompt.trim();
+    if (!fallbackKeyRef.current) {
+      fallbackKeyRef.current = idempotencyKey || `analyze-${trimmedPrompt}`;
+    }
+    const requestKey = idempotencyKey || fallbackKeyRef.current;
+
+    let requestPromise = inFlightAnalyzeRequests.get(requestKey);
+    if (!requestPromise) {
+      requestPromise = apiClient
+        .post<AnalyzeResponse>("/api/content/content-drafts/analyze_prompt/", {
+          prompt: trimmedPrompt,
+          ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+        })
+        .then((res) => res.data);
+      inFlightAnalyzeRequests.set(requestKey, requestPromise);
+    }
+
     (async () => {
       try {
-        const res = await apiClient.post<AnalyzeResponse>(
-          "/api/content/content-drafts/analyze_prompt/",
-          { prompt: prompt.trim() },
-        );
+        const data = await requestPromise;
         if (cancelled) return;
-        setContentSpec(res.data.content_spec ?? {});
-        setQuestions(res.data.questions ?? []);
+        setContentSpec(data.content_spec ?? {});
+        setQuestions(data.questions ?? []);
         setPhase("questions");
       } catch (e) {
         if (!cancelled) setError(parseApiError(e));
+      } finally {
+        setTimeout(() => {
+          inFlightAnalyzeRequests.delete(requestKey);
+        }, 0);
       }
     })();
-    return () => { cancelled = true; };
-  }, [prompt]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [prompt, idempotencyKey]);
 
   /* ── Answer helpers ── */
   const currentQ  = questions[step];
@@ -194,8 +219,12 @@ export function PromptEnhancerModal({ prompt, draftId, onClose, onEnhanced }: Pr
     });
 
     if (!draftId) {
-      // No draft yet — merge spec + answers locally, instant, no API call needed
+      // No draft yet — prepend complete Original Concept, then merge spec + answers locally
       const lines: string[] = [];
+      const cleanOriginal = prompt.trim();
+      if (cleanOriginal) {
+        lines.push(`Original Concept = ${cleanOriginal}`);
+      }
 
       // Spec fields
       Object.entries(contentSpec).forEach(([key, val]) => {
@@ -225,7 +254,11 @@ export function PromptEnhancerModal({ prompt, draftId, onClose, onEnhanced }: Pr
     try {
       const res = await apiClient.post<{ enhanced_prompt: string }>(
         `/api/content/content-drafts/${draftId}/enhance_prompt/`,
-        { content_spec: contentSpec, user_answers: userAnswers },
+        {
+          content_spec: contentSpec,
+          user_answers: userAnswers,
+          original_prompt: prompt.trim(),
+        },
       );
       onEnhanced(res.data.enhanced_prompt);
       toast.success("Prompt enhanced successfully");
@@ -323,7 +356,8 @@ export function PromptEnhancerModal({ prompt, draftId, onClose, onEnhanced }: Pr
 
               {isLast ? (
                 <button
-                  className="primary-button flex items-center gap-2 px-6"
+                  disabled={!canNext}
+                  className="primary-button flex items-center gap-2 px-6 disabled:opacity-40"
                   onClick={handleFinish}
                 >
                   <Sparkles size={15} /> Enhance Prompt

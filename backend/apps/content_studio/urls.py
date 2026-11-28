@@ -1,8 +1,6 @@
 from django.urls import path
 from .views import (
     BrandVoiceAPIView,
-    ContentTemplateListCreateAPIView,
-    ContentTemplateDetailAPIView,
     AssetLibraryView,
     ImageConfigAPIView,
     ImageEstimateAPIView,
@@ -19,9 +17,6 @@ urlpatterns = [
     path('images/estimate/', ImageEstimateAPIView.as_view(), name='image-estimate'),
     path('images/generate/', ImageGenerateAPIView.as_view(), name='image-generate'),
     path('images/history/', ImageHistoryAPIView.as_view(), name='image-history'),
-
-    path('templates/', ContentTemplateListCreateAPIView.as_view(), name='template-list-create'),
-    path('templates/<uuid:pk>/', ContentTemplateDetailAPIView.as_view(), name='template-detail'),
 ]
 
 from rest_framework.routers import DefaultRouter

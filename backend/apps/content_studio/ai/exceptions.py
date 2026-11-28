@@ -27,3 +27,8 @@ class UnsupportedImageOptionError(AIError):
 class DuplicateImageRequestError(AIError):
     """Raised when an identical idempotent image generation request is already running."""
     pass
+
+
+class DuplicateTextRequestError(AIError):
+    """Raised when an identical idempotent AI text request is already running."""
+    pass

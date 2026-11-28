@@ -78,7 +78,7 @@ class ContentDraftService:
         return draft
 
     @staticmethod
-    def create_content_version(draft, user, reason="") -> ContentDraftVersion:
+    def create_content_version(draft, user, reason="", text_content=None) -> ContentDraftVersion:
         """
         Captures a snapshot of the current enhanced_prompt into a ContentDraftVersion.
         """
@@ -91,6 +91,7 @@ class ContentDraftService:
                 version_number=draft.current_version,
                 enhanced_prompt_snapshot=draft.enhanced_prompt,
                 regeneration_reason=reason,
+                text_content=text_content,
                 created_by=user
             )
             

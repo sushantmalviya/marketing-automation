@@ -94,6 +94,7 @@ class CommunicationEvent(models.Model):
         ("EMAIL", "Email"),
         ("SMS", "SMS"),
         ("WHATSAPP", "WhatsApp"),
+        ("RCS", "RCS"),
         ("NOTIFICATION", "Notification"),
     ]
     STATUSES = [
@@ -251,6 +252,7 @@ class SenderIdentity(models.Model):
         ("AWS_SES", "Amazon SES (Verified Domain)"),
         ("CUSTOM_SMTP", "Custom SMTP"),
         ("WHATSAPP_CLOUD", "WhatsApp Cloud API"),
+        ("FAST2SMS_RCS", "Fast2SMS RCS"),
         ("TWILIO_SMS", "Twilio SMS"),
         ("CUSTOM_SMS", "Custom SMS Gateway"),
     ]
@@ -313,6 +315,9 @@ class SenderIdentity(models.Model):
     code_verification_status = models.CharField(max_length=50, blank=True, default="")
     account_review_status = models.CharField(max_length=50, blank=True, default="")
 
+    # Fast2SMS RCS Bot ID
+    bot_id = models.CharField(max_length=255, blank=True, default="", db_index=True)
+
     last_verified_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -326,6 +331,7 @@ class SenderIdentity(models.Model):
             models.Index(fields=["email"]),
             models.Index(fields=["phone_number_id"]),
             models.Index(fields=["waba_id"]),
+            models.Index(fields=["bot_id"]),
         ]
 
     def save(self, *args, **kwargs):

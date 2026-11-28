@@ -80,10 +80,22 @@ export interface SmsCta {
   value: string; // URL, phone number, or keyword e.g. "https://example.com/sale", "+18005550199", "STOP"
 }
 
+export interface RcsCard {
+  id: string;
+  title: string;
+  description: string;
+  mediaUrl?: string;
+  suggestionType?: "openUrl" | "dial" | "viewLocation";
+  suggestionText?: string;
+  suggestionUrl?: string;
+  suggestionPhone?: string;
+}
+
 export interface SmsTemplateData {
   name: string;
   category: SmsCategory;
   description?: string;
+  rcsType?: "plain" | "rich" | "media" | "carousel";
   header?: string; // Section B: Text header
   headerType?: SmsHeaderType; // Section B: Segmented header type (NONE, TEXT, IMAGE, VIDEO, DOCUMENT)
   mediaUrl?: string; // Section B: Uploaded/selected media asset URL
@@ -92,6 +104,7 @@ export interface SmsTemplateData {
   footer?: string; // Section C: Optional footer
   buttons?: SmsButton[]; // Optional action buttons
   cta?: SmsCta; // Section D: Supported CTA (URL / Phone)
+  cards?: RcsCard[]; // RCS Carousel cards (2 to 10 cards)
 }
 
 export const DEFAULT_SMS_TEMPLATE: SmsTemplateData = {

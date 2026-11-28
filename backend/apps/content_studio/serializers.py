@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from .models import BrandVoice, ContentTemplate, ImageGenerationJob
+from .models import BrandVoice, ImageGenerationJob
 
 
 class BrandVoiceSerializer(serializers.ModelSerializer):
@@ -39,11 +39,6 @@ class BrandVoiceSerializer(serializers.ModelSerializer):
                     "name": str(item.get("name") or "Brand Reference")[:255],
                 })
         return cleaned
-
-class ContentTemplateSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = ContentTemplate
-        fields = ['id', 'name', 'description', 'prompt_template', 'content_type', 'is_active', 'created_at', 'updated_at']
 
 # --- New Campaign Workflow Serializers ---
 
@@ -123,10 +118,21 @@ class ContentDraftUpdateSerializer(serializers.Serializer):
 
 class AnalyzePromptSerializer(serializers.Serializer):
     prompt = serializers.CharField(required=True)
+    idempotency_key = serializers.CharField(required=False, allow_blank=True, max_length=128)
+
 
 class EnhancePromptSerializer(serializers.Serializer):
     content_spec = serializers.DictField(required=True)
     user_answers = serializers.DictField(required=True)
+    original_prompt = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class ImproveCaptionSerializer(serializers.Serializer):
+    platform_id = serializers.UUIDField(required=True)
+    instructions = serializers.CharField(required=True, allow_blank=False, max_length=2000)
+    apply_to_all = serializers.BooleanField(required=False, default=False)
+    current_caption = serializers.CharField(required=False, allow_blank=True, default="")
+    idempotency_key = serializers.CharField(required=False, allow_blank=True, max_length=128)
 
 class ContentScheduleSerializer(serializers.Serializer):
     schedules = serializers.DictField(

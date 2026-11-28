@@ -6,6 +6,7 @@ from apps.communications.views import (
     WhatsAppConnectionViewSet,
     WhatsAppWebhookView,
     SESWebhookView,
+    Fast2SMSRCSWebhookView,
 )
 
 router = DefaultRouter()
@@ -16,6 +17,8 @@ from apps.communications.views_sender import (
     WhatsAppEmbeddedSignupCallbackView,
     WhatsAppPublicConfigView,
     ConnectSMSView,
+    ConnectRCSView,
+    TestRCSConnectionView,
     DomainAuthenticationDetailView,
     DomainAuthenticationListCreateView,
     DomainAuthenticationVerifyView,
@@ -86,6 +89,21 @@ urlpatterns = [
     path(
         "sender-identities/connect-sms/",
         ConnectSMSView.as_view(),
+    ),
+    path(
+        "sender-identities/connect-rcs/",
+        ConnectRCSView.as_view(),
+        name="connect-rcs",
+    ),
+    path(
+        "sender-identities/test-rcs/",
+        TestRCSConnectionView.as_view(),
+        name="test-rcs",
+    ),
+    path(
+        "webhooks/fast2sms-rcs/",
+        Fast2SMSRCSWebhookView.as_view(),
+        name="fast2sms-rcs-webhook",
     ),
     path(
         "sender-identities/<uuid:pk>/test-email/",

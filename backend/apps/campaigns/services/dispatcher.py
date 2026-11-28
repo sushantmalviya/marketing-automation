@@ -1,7 +1,9 @@
+import json
 import logging
 from apps.communications.services.email import send_email
 from apps.communications.services.sms import send_sms
 from apps.communications.services.whatsapp import send_whatsapp
+from apps.communications.services.rcs import send_rcs, get_rcs_identity
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +38,7 @@ class Dispatcher:
                     campaign=delivery.campaign,
                 )
             
-            elif channel_code == "SMS":
+            elif channel_code in ["RCS", "SMS"]:
                 recipient = (
                     cust_data.get("phone")
                     or cust_data.get("phone_no")
@@ -48,13 +50,41 @@ class Dispatcher:
                 )
                 if not recipient:
                     raise ValueError("Customer phone not found.")
-                
-                send_sms(
-                    to=recipient,
-                    message=delivery.rendered_message,
-                    campaign=delivery.campaign,
-                    organization=getattr(delivery.campaign, "created_by", None),
-                )
+
+                org = getattr(delivery.campaign, "created_by", None)
+                has_rcs = get_rcs_identity(organization=org) is not None
+
+                if channel_code == "RCS" or has_rcs:
+                    template_data = {}
+                    try:
+                        ct = delivery.campaign.campaign_templates.filter(channel=delivery.channel).first()
+                        if ct and ct.template:
+                            if ct.template.subject and ct.template.subject.strip().startswith("{"):
+                                template_data.update(json.loads(ct.template.subject))
+                            if ct.template.provider_data and isinstance(ct.template.provider_data, dict):
+                                template_data.update(ct.template.provider_data)
+                    except Exception as err:
+                        logger.debug(f"Could not parse template metadata for RCS delivery: {err}")
+
+                    result = send_rcs(
+                        to=recipient,
+                        message=delivery.rendered_message,
+                        template_data=template_data,
+                        delivery=delivery,
+                        campaign=delivery.campaign,
+                        organization=org,
+                    )
+                    return {
+                        "success": True,
+                        "provider_message_id": str(result.get("request_id", "")),
+                    }
+                else:
+                    send_sms(
+                        to=recipient,
+                        message=delivery.rendered_message,
+                        campaign=delivery.campaign,
+                        organization=org,
+                    )
             
             elif channel_code == "WHATSAPP":
                 recipient = (

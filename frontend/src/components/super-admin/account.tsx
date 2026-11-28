@@ -23,7 +23,7 @@ import { DarkModeToggle } from "@/components/ui/dark-mode-toggle";
 
 import { ConnectEmailModal } from "@/components/admin/account/connect-email-modal";
 import { ConnectWhatsAppModal } from "@/components/admin/account/connect-whatsapp-modal";
-import { ConnectSMSModal } from "@/components/admin/account/connect-sms-modal";
+import { ConnectRCSModal } from "@/components/admin/account/connect-rcs-modal";
 
 type ExtendedAuthUser = AuthUser & {
   phone_no?: string | null;
@@ -59,6 +59,7 @@ type SenderIdentity = {
   quality_rating?: string | null;
   waba_id?: string | null;
   phone_number_id?: string | null;
+  bot_id?: string | null;
 };
 
 type SenderDomain = {
@@ -1399,7 +1400,7 @@ function ConnectSocialsTab() {
 // ─── Connect Sender IDs Tab ───────────────────────────────────────────────────
 
 function ConnectSenderIDsPanel() {
-  const [activeModal, setActiveModal] = useState<"EMAIL" | "WHATSAPP" | "SMS" | null>(null);
+  const [activeModal, setActiveModal] = useState<"EMAIL" | "WHATSAPP" | "SMS" | "RCS" | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deletingDomain, setDeletingDomain] = useState<{ id: string; domain: string } | null>(null);
@@ -1471,7 +1472,7 @@ function ConnectSenderIDsPanel() {
   );
 
   const smsIdentities = senderIdentities.filter((item) =>
-    ["TWILIO_SMS", "CUSTOM_SMS"].includes(item.provider)
+    ["FAST2SMS_RCS", "TWILIO_SMS", "CUSTOM_SMS"].includes(item.provider)
   );
 
   return (
@@ -1728,7 +1729,7 @@ function ConnectSenderIDsPanel() {
           )}
         </div>
 
-        {/* Card 3: SMS ID */}
+        {/* Card 3: RCS Messaging */}
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-4">
@@ -1736,9 +1737,9 @@ function ConnectSenderIDsPanel() {
                 <MessageSquareMore size={24} />
               </div>
               <div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">SMS ID</h3>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">RCS Messaging (Fast2SMS)</h3>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  Connect your SMS provider to send text messages and alerts to your contacts.
+                  Connect your verified Fast2SMS Bot to send rich interactive cards, carousels, and action buttons.
                 </p>
               </div>
             </div>
@@ -1755,15 +1756,16 @@ function ConnectSenderIDsPanel() {
               ) : (
                 <>
                   <button
-                    onClick={() => setActiveModal("SMS")}
-                    className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-5 py-2.5 text-xs font-semibold text-white shadow-md hover:bg-blue-700 transition"
+                    onClick={() => setActiveModal("RCS")}
+                    className="flex items-center gap-1.5 rounded-xl bg-purple-600 px-5 py-2.5 text-xs font-semibold text-white shadow-md hover:bg-purple-700 transition"
                   >
-                    Connect SMS <ChevronRight size={14} />
+                    Connect RCS <ChevronRight size={14} />
                   </button>
                   <a
-                    href="#"
-                    onClick={(e) => { e.preventDefault(); setActiveModal("SMS"); }}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+                    href="https://docs.fast2sms.com/reference/send-rcs-plain"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-purple-600 hover:underline dark:text-purple-400"
                   >
                     Learn more <ExternalLink size={10} />
                   </a>
@@ -1772,10 +1774,10 @@ function ConnectSenderIDsPanel() {
             </div>
           </div>
 
-          {/* Connected SMS Sender IDs List */}
+          {/* Connected RCS Bots List */}
           {smsIdentities.length > 0 && (
             <div className="mt-6 pt-5 border-t border-slate-100 dark:border-slate-800 space-y-3">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">Connected SMS Sender IDs</h4>
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">Connected RCS Bots</h4>
               {smsIdentities.map((item) => (
                 <div
                   key={item.id}
@@ -1788,21 +1790,21 @@ function ConnectSenderIDsPanel() {
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                          {item.display_name ? `${item.display_name} (${item.email})` : item.email}
+                          {item.display_name ? `${item.display_name}` : (item.bot_id || item.email)}
                         </span>
                         <span className="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400">
                           {item.status}
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        Provider: {item.provider} • Sender ID: {item.email}
+                        Provider: {item.provider === "FAST2SMS_RCS" ? "Fast2SMS RCS" : item.provider} • Bot ID: {item.bot_id || item.email}
                       </p>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2">
                     <button
-                      onClick={() => setActiveModal("SMS")}
+                      onClick={() => setActiveModal("RCS")}
                       className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 transition dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                     >
                       Reconnect
@@ -1845,8 +1847,8 @@ function ConnectSenderIDsPanel() {
         onSuccess={() => void qc.invalidateQueries({ queryKey: ["sender-identities"] })}
       />
 
-      <ConnectSMSModal
-        isOpen={activeModal === "SMS"}
+      <ConnectRCSModal
+        isOpen={activeModal === "RCS" || activeModal === "SMS"}
         onClose={() => setActiveModal(null)}
         onSuccess={() => void qc.invalidateQueries({ queryKey: ["sender-identities"] })}
       />

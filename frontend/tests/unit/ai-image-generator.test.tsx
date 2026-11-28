@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { AxiosResponse } from "axios";
-import type { AnchorHTMLAttributes, ImgHTMLAttributes, ReactElement, ReactNode } from "react";
+import { StrictMode, type AnchorHTMLAttributes, type ImgHTMLAttributes, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PromptEnhancerModal } from "@/components/user/prompt-enhancer-modal";
 import { UserContentStudio } from "@/components/user/workspace";
 import { apiClient } from "@/services/api-client";
 
@@ -140,7 +141,9 @@ describe("Merged AI Content Generator (UserContentStudio)", () => {
                 approval_status: "NONE",
                 scheduled_datetime: null,
                 published_datetime: null,
-                caption: { caption_text: "Fresh coffee!", hashtags: "", cta: "" },
+                caption_text: "Fresh coffee!",
+                hashtags: "",
+                cta: "",
                 images: [{ asset_url: currentImageUrl, asset_name: "Generated" }],
               },
             ],
@@ -184,7 +187,9 @@ describe("Merged AI Content Generator (UserContentStudio)", () => {
                 approval_status: "NONE",
                 scheduled_datetime: null,
                 published_datetime: null,
-                caption: { caption_text: "Fresh coffee!", hashtags: "", cta: "" },
+                caption_text: "Fresh coffee!",
+                hashtags: "",
+                cta: "",
                 images: [{ asset_url: currentImageUrl, asset_name: "Generated" }],
               },
             ],
@@ -308,5 +313,305 @@ describe("Merged AI Content Generator (UserContentStudio)", () => {
       expect(screen.getByText(/Insufficient AI credits/i)).toBeVisible();
     });
     expect(screen.getByRole("button", { name: /Generate Content/i })).toBeDisabled();
+  });
+
+  it("displays flat caption_text, scopes caption Regenerate to active platform, and persists multi-tab edits", async () => {
+    const patchSpy = vi.spyOn(apiClient, "patch").mockResolvedValue({ data: {} } as AxiosResponse);
+    const postSpy = vi.spyOn(apiClient, "post").mockImplementation(async (url) => {
+      if (url === "/api/content/content-drafts/draft-2/regenerate/") {
+        return { data: { version_id: "ver-2", version_number: 2 } } as AxiosResponse;
+      }
+      return { data: {} } as AxiosResponse;
+    });
+
+    vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
+      if (url === "/api/content/content-drafts/draft-2/") {
+        return {
+          data: {
+            id: "draft-2",
+            original_prompt: "Launch ITSoftlab franchise",
+            enhanced_prompt: "Launch ITSoftlab franchise",
+            image_model: "google_nano_banana",
+            image_quality: "STANDARD",
+            image_aspect_ratio: "1:1",
+            workflow_state: "DRAFT",
+            platforms: [
+              {
+                id: "plat-ig",
+                platform: "INSTAGRAM",
+                status: "PENDING",
+                approval_status: "NONE",
+                scheduled_datetime: null,
+                published_datetime: null,
+                caption_text: "Generated IG caption from gpt-6-luna!",
+                hashtags: "",
+                cta: "",
+                images: [{ asset_url: "https://cdn.example.com/img.png", asset_name: "Img" }],
+              },
+              {
+                id: "plat-li",
+                platform: "LINKEDIN",
+                status: "PENDING",
+                approval_status: "NONE",
+                scheduled_datetime: null,
+                published_datetime: null,
+                caption_text: "Generated LinkedIn caption from gpt-6-luna!",
+                hashtags: "",
+                cta: "",
+                images: [{ asset_url: "https://cdn.example.com/img.png", asset_name: "Img" }],
+              },
+            ],
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        } as AxiosResponse;
+      }
+      return { data: { results: [] } } as AxiosResponse;
+    });
+
+    renderWithQuery(<UserContentStudio draftId="draft-2" />);
+
+    const captionTextarea = await screen.findByDisplayValue("Generated IG caption from gpt-6-luna!");
+    await waitFor(() => {
+      expect(captionTextarea).toBeVisible();
+    });
+
+    // Edit IG caption, switch to LinkedIn tab, edit LinkedIn caption, then click Save to Drafts
+    fireEvent.change(captionTextarea, { target: { value: "Edited IG caption" } });
+    fireEvent.click(screen.getByRole("button", { name: /^LinkedIn$/i }));
+
+    const liTextarea = await screen.findByDisplayValue("Generated LinkedIn caption from gpt-6-luna!");
+    fireEvent.change(liTextarea, { target: { value: "Edited LinkedIn caption" } });
+
+    // Save to Drafts persists ALL edited tabs (both IG and LinkedIn) without wiping captions
+    fireEvent.click(screen.getByRole("button", { name: /Save to Drafts/i }));
+    await waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledWith(
+        "/api/content/content-drafts/draft-2/platforms/plat-ig/",
+        expect.objectContaining({ caption_text: "Edited IG caption" }),
+        expect.anything(),
+      );
+      expect(patchSpy).toHaveBeenCalledWith(
+        "/api/content/content-drafts/draft-2/platforms/plat-li/",
+        expect.objectContaining({ caption_text: "Edited LinkedIn caption" }),
+        expect.anything(),
+      );
+    });
+
+    // Regenerate on LinkedIn tab must send platform_id: "plat-li" only
+    const regenBtns = screen.getAllByRole("button", { name: /^Regenerate$/i });
+    fireEvent.click(regenBtns[0]);
+    await waitFor(() => {
+      const regenCall = postSpy.mock.calls.find(([url]) => url === "/api/content/content-drafts/draft-2/regenerate/");
+      expect(regenCall?.[1]).toMatchObject({
+        generate_images: false,
+        generate_captions: true,
+        platform_id: "plat-li",
+      });
+    });
+  });
+
+  it("deduplicates analyze_prompt under React StrictMode, enforces Q10 selection, and prepends Original Concept", async () => {
+    const questions = Array.from({ length: 10 }, (_, idx) =>
+      idx < 9
+        ? {
+            question_text: `Question ${idx + 1} goal?`,
+            type: "single_select" as const,
+            options: [`Option ${idx + 1}A`, `Option ${idx + 1}B`],
+          }
+        : {
+            question_text: "Question 10 final call to action?",
+            type: "text" as const,
+          },
+    );
+
+    const postSpy = vi.spyOn(apiClient, "post").mockImplementation(async (url) => {
+      if (url === "/api/content/content-drafts/analyze_prompt/") {
+        return {
+          data: {
+            content_spec: { topic: "Smart Thermostat", visual_style: "Clean minimalist" },
+            questions,
+          },
+        } as AxiosResponse;
+      }
+      return { data: {} } as AxiosResponse;
+    });
+
+    const onEnhanced = vi.fn();
+    render(
+      <StrictMode>
+        <PromptEnhancerModal
+          prompt="Eco smart thermostat launch"
+          draftId={null}
+          idempotencyKey="enh-strict-key-1"
+          onClose={vi.fn()}
+          onEnhanced={onEnhanced}
+        />
+      </StrictMode>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Question 1 of 10")).toBeTruthy();
+    });
+
+    // React StrictMode double-mount must still only invoke analyze_prompt once
+    const analyzeCalls = postSpy.mock.calls.filter(
+      ([url]) => url === "/api/content/content-drafts/analyze_prompt/",
+    );
+    expect(analyzeCalls).toHaveLength(1);
+    expect(analyzeCalls[0]?.[1]).toMatchObject({
+      prompt: "Eco smart thermostat launch",
+      idempotency_key: "enh-strict-key-1",
+    });
+
+    for (let i = 0; i < 9; i++) {
+      const optionBtn = await screen.findByRole("button", { name: `Option ${i + 1}A` });
+      fireEvent.click(optionBtn);
+      fireEvent.click(screen.getByRole("button", { name: /Next Question/i }));
+    }
+
+    await waitFor(() => {
+      expect(screen.getByText("Question 10 of 10")).toBeTruthy();
+    });
+
+    const q10Input = await screen.findByPlaceholderText(/Type your answer here/i);
+    const finishBtn = screen.getByRole("button", { name: /Enhance Prompt/i });
+    expect((finishBtn as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(q10Input, { target: { value: "Book a free demo" } });
+    expect((finishBtn as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(finishBtn);
+    await waitFor(() => {
+      expect(onEnhanced).toHaveBeenCalledTimes(1);
+    });
+    const merged = onEnhanced.mock.calls[0]?.[0] as string;
+    expect(merged.startsWith("Original Concept = Eco smart thermostat launch")).toBe(true);
+    expect(merged).toContain("Book a free demo");
+  }, 15000);
+
+  it("disables Improve Caption when caption box is empty and submits modal improvements across channels", async () => {
+    let igCaption = "";
+    let liCaption = "Original LinkedIn draft caption";
+
+    vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
+      if (url === "/api/content/content-drafts/draft-improve/") {
+        return {
+          data: {
+            id: "draft-improve",
+            original_prompt: "Eco smart thermostat",
+            enhanced_prompt: "Eco smart thermostat",
+            content_type: "SOCIAL",
+            brand_voice: null,
+            image_model: "google_nano_banana",
+            image_quality: "STANDARD",
+            image_aspect_ratio: "1:1",
+            status: "DRAFT",
+            approval_status: "NONE",
+            scheduled_at: null,
+            created_at: "2026-11-27T10:00:00Z",
+            platforms: [
+              {
+                id: "plat-ig",
+                platform: "INSTAGRAM",
+                status: "PENDING",
+                approval_status: "NONE",
+                scheduled_at: null,
+                published_at: null,
+                caption_text: igCaption,
+                content_json: { caption: igCaption, location: "" },
+                images: [{ asset_url: "https://cdn.example.com/ig.png", asset_name: "IG Img" }],
+              },
+              {
+                id: "plat-li",
+                platform: "LINKEDIN",
+                status: "PENDING",
+                approval_status: "NONE",
+                scheduled_at: null,
+                published_at: null,
+                caption_text: liCaption,
+                content_json: { caption: liCaption },
+                images: [{ asset_url: "https://cdn.example.com/li.png", asset_name: "LI Img" }],
+              },
+            ],
+          },
+        } as AxiosResponse;
+      }
+      return { data: { results: [] } } as AxiosResponse;
+    });
+
+    const postSpy = vi.spyOn(apiClient, "post").mockImplementation(async (url, data) => {
+      if (url === "/api/content/content-drafts/draft-improve/improve_caption/") {
+        const body = data as { apply_to_all?: boolean };
+        igCaption = "Improved punchy IG caption! #Eco";
+        if (body.apply_to_all) {
+          liCaption = "Improved punchy LinkedIn caption! #Eco";
+        }
+        return {
+          data: {
+            status: "improved",
+            updated_platform_ids: body.apply_to_all ? ["plat-ig", "plat-li"] : ["plat-ig"],
+            credits_consumed: body.apply_to_all ? 10 : 5,
+            remaining_balance: 90,
+          },
+        } as AxiosResponse;
+      }
+      return { data: {} } as AxiosResponse;
+    });
+
+    const { container } = renderWithQuery(<UserContentStudio draftId="draft-improve" />);
+    await waitFor(() => {
+      expect(screen.getByText(/Instagram Feed Preview/i)).toBeTruthy();
+    });
+
+    // Button disabled when active caption box is empty
+    const improveBtn = screen.getByRole("button", { name: /^Improve Caption$/i }) as HTMLButtonElement;
+    expect(improveBtn.disabled).toBe(true);
+
+    // Typing a caption enables the button
+    const captionTextarea = container.querySelector("textarea[maxlength]") as HTMLTextAreaElement;
+    fireEvent.change(captionTextarea, { target: { value: "Launch offer today" } });
+    expect(improveBtn.disabled).toBe(false);
+
+    // Clicking opens Improve Caption modal
+    fireEvent.click(improveBtn);
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Improve Caption (Instagram)");
+
+    const submitImprove = screen.getByRole("button", { name: /Apply & Improve/i }) as HTMLButtonElement;
+    expect(submitImprove.disabled).toBe(true);
+
+    const instructionsBox = screen.getByLabelText(/What changes would you like to make/i);
+    fireEvent.change(instructionsBox, { target: { value: "Make it punchier with hashtags" } });
+    const allChannelsCheckbox = screen.getByLabelText(/Apply these changes to all 2 channel captions/i);
+    fireEvent.click(allChannelsCheckbox);
+    expect(submitImprove.disabled).toBe(false);
+
+    fireEvent.click(submitImprove);
+
+    await waitFor(() => {
+      const improveCall = postSpy.mock.calls.find(
+        ([url]) => url === "/api/content/content-drafts/draft-improve/improve_caption/",
+      );
+      expect(improveCall?.[1]).toMatchObject({
+        platform_id: "plat-ig",
+        instructions: "Make it punchier with hashtags",
+        apply_to_all: true,
+        current_caption: "Launch offer today",
+        idempotency_key: expect.any(String),
+      });
+    });
+
+    await waitFor(() => {
+      const updatedTextarea = container.querySelector("textarea[maxlength]") as HTMLTextAreaElement;
+      expect(updatedTextarea.value).toBe("Improved punchy IG caption! #Eco");
+    });
+
+    // Switching to LinkedIn shows the all-channel improvement
+    fireEvent.click(screen.getByRole("button", { name: /^LinkedIn$/i }));
+    await waitFor(() => {
+      const liTextarea = container.querySelector("textarea[maxlength]") as HTMLTextAreaElement;
+      expect(liTextarea.value).toBe("Improved punchy LinkedIn caption! #Eco");
+    });
   });
 });

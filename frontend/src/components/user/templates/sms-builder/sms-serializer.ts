@@ -130,6 +130,20 @@ export function serializeSmsMetadata(data: SmsTemplateData): string {
     footer: (data.footer || "").trim(),
   };
 
+  // Determine Fast2SMS RCS Format
+  let rcsType: "plain" | "rich" | "media" | "carousel" = "plain";
+  if (data.cards && data.cards.length >= 2) {
+    rcsType = "carousel";
+    meta.cards = data.cards;
+  } else if (data.mediaUrl && data.mediaUrl.trim()) {
+    if (data.body?.trim() || data.header?.trim() || (data.buttons && data.buttons.length > 0) || data.cta?.enabled) {
+      rcsType = "rich";
+    } else {
+      rcsType = "media";
+    }
+  }
+  meta.rcs_type = data.rcsType || rcsType;
+
   if (data.buttons && data.buttons.length > 0) {
     meta.buttons = data.buttons;
     // Map first button to cta for backwards compatibility with legacy consumers
@@ -226,6 +240,8 @@ export function parseSmsTemplate(
     value: "",
   };
   let parsedBody = "";
+  let rcsType: "plain" | "rich" | "media" | "carousel" | undefined;
+  let cards: any[] | undefined;
 
   if (subject && typeof subject === "string") {
     const trimmed = subject.trim();
@@ -305,6 +321,12 @@ export function parseSmsTemplate(
             ];
           }
         }
+        if (parsed.rcs_type && ["plain", "rich", "media", "carousel"].includes(parsed.rcs_type)) {
+          rcsType = parsed.rcs_type;
+        }
+        if (Array.isArray(parsed.cards) && parsed.cards.length > 0) {
+          cards = parsed.cards;
+        }
       } catch {
         // Not valid JSON, check if it's a plain category string
         const upper = trimmed.toUpperCase();
@@ -335,6 +357,7 @@ export function parseSmsTemplate(
     name: name || "",
     category,
     description,
+    rcsType,
     header,
     headerType,
     mediaUrl,
@@ -343,5 +366,6 @@ export function parseSmsTemplate(
     footer,
     buttons,
     cta,
+    cards,
   };
 }
